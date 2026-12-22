@@ -1,6 +1,10 @@
-import { useEffect, useState } from 'react';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { useEffect } from 'react';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import {
+  ActivityIndicator,
+  Image,
+  Linking,
   ScrollView,
   StyleSheet,
   Text,
@@ -8,22 +12,74 @@ import {
   TouchableOpacity,
   Alert,
 } from 'react-native';
-import { getCard, updateCard, deleteCard, type Card } from '@/lib/db';
+import { getCard, deleteCard, type Card } from '@/lib/db';
+import { persistPriceResult, subscribePriceUpdates } from '@/lib/price-updates';
+import { fetchPrice, MYP_CARDS_URL } from '@/lib/prices';
+
+function formatBRL(value?: number | null): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
+  return `R$ ${value.toFixed(2).replace('.', ',')}`;
+}
 
 export default function CardDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const [card, setCard] = useState<Card | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    loadCard();
+  const loadCard = useCallback(async () => {
+    if (!id) return;
+    const data = await getCard(id);
+    setCard(data);
+    setLoading(false);
   }, [id]);
 
-  const loadCard = async () => {
-    if (id) {
-      const data = await getCard(id);
-      setCard(data);
+  useFocusEffect(
+    useCallback(() => {
+      loadCard().catch(() => setLoading(false));
+    }, [loadCard])
+  );
+
+  // Background price updates (daily refresh / queued scans) refresh this screen live.
+  useEffect(
+    () =>
+      subscribePriceUpdates(({ cardId, result }) => {
+        if (cardId === id && result.status === 'ok') {
+          loadCard().catch(() => {});
+        }
+      }),
+    [id, loadCard]
+  );
+
+  const handleRefreshPrice = async () => {
+    if (!card || refreshing) return;
+
+    setRefreshing(true);
+    setMessage('Consultando preço no MYP Cards...');
+
+    const edition = card.set && card.set !== '—' ? card.set : undefined;
+    const result = await fetchPrice(card.name, card.number, edition);
+
+    if (result.status === 'error') {
+      setMessage(result.message);
+      setRefreshing(false);
+      return;
     }
+
+    const data = result.data;
+    await persistPriceResult(card.id, data);
+
+    setMessage(
+      data.stale
+        ? 'MYP Cards indisponível no momento — exibindo o último preço salvo.'
+        : data.minPrice == null
+          ? 'Carta sem estoque no MYP Cards agora.'
+          : 'Preço atualizado!'
+    );
+    await loadCard();
+    setRefreshing(false);
   };
 
   const handleDelete = () => {
@@ -46,11 +102,31 @@ export default function CardDetailScreen() {
     );
   };
 
-  if (!card) return <View style={styles.container}><Text>Carregando...</Text></View>;
+  if (loading) {
+    return (
+      <View style={styles.loading}>
+        <Text>Carregando...</Text>
+      </View>
+    );
+  }
+
+  if (!card) {
+    return (
+      <View style={styles.loading}>
+        <Text>Carta não encontrada.</Text>
+      </View>
+    );
+  }
+
+  const mypLink = card.mypLink || MYP_CARDS_URL;
+  const updatedAt = card.priceUpdatedAt ? new Date(card.priceUpdatedAt) : null;
 
   return (
     <ScrollView style={styles.container}>
       <View style={styles.header}>
+        {card.image ? (
+          <Image source={{ uri: card.image }} style={styles.image} resizeMode="contain" />
+        ) : null}
         <Text style={styles.name}>{card.name}</Text>
         <Text style={styles.set}>{card.set}</Text>
         <Text style={styles.number}>{card.number}</Text>
@@ -58,17 +134,28 @@ export default function CardDetailScreen() {
 
       <View style={styles.section}>
         <Text style={styles.label}>Preço Atual</Text>
-        <Text style={styles.price}>R$ {card.price?.toFixed(2) || '—'}</Text>
-        {card.priceNM && (
-          <Text style={styles.priceDetail}>
-            NM: R$ {card.priceNM.toFixed(2)}
-          </Text>
-        )}
-        {card.priceUpdatedAt && (
+        <Text style={styles.price}>{formatBRL(card.price)}</Text>
+        {card.priceNM && card.priceNM !== card.price ? (
+          <Text style={styles.priceDetail}>NM: {formatBRL(card.priceNM)}</Text>
+        ) : null}
+        {updatedAt && !Number.isNaN(updatedAt.getTime()) ? (
           <Text style={styles.updated}>
-            Atualizado: {new Date(card.priceUpdatedAt).toLocaleDateString('pt-BR')}
+            Atualizado: {updatedAt.toLocaleString('pt-BR')}
           </Text>
-        )}
+        ) : null}
+
+        <TouchableOpacity
+          style={[styles.refreshButton, refreshing && styles.disabled]}
+          onPress={handleRefreshPrice}
+          disabled={refreshing}
+        >
+          {refreshing ? (
+            <ActivityIndicator color="#fff" />
+          ) : (
+            <Text style={styles.refreshText}>Atualizar preço</Text>
+          )}
+        </TouchableOpacity>
+        {message ? <Text style={styles.message}>{message}</Text> : null}
       </View>
 
       <View style={styles.section}>
@@ -79,12 +166,26 @@ export default function CardDetailScreen() {
         <Text style={styles.detail}>Foil: {card.foil ? 'Sim' : 'Não'}</Text>
       </View>
 
-      {card.notes && (
+      {card.notes ? (
         <View style={styles.section}>
           <Text style={styles.label}>Notas</Text>
           <Text style={styles.detail}>{card.notes}</Text>
         </View>
-      )}
+      ) : null}
+
+      <TouchableOpacity
+        style={styles.sourceLink}
+        onPress={() => Linking.openURL(mypLink)}
+      >
+        <Text style={styles.sourceLinkText}>Ver carta no MYP Cards ↗</Text>
+      </TouchableOpacity>
+
+      <Text style={styles.attribution}>
+        Dados e preços por{' '}
+        <Text style={styles.link} onPress={() => Linking.openURL(MYP_CARDS_URL)}>
+          MYP Cards
+        </Text>
+      </Text>
 
       <TouchableOpacity style={styles.deleteButton} onPress={handleDelete}>
         <Text style={styles.deleteText}>Remover da Coleção</Text>
@@ -95,13 +196,16 @@ export default function CardDetailScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#fff' },
+  loading: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#fff' },
   header: {
     padding: 20,
     backgroundColor: '#f8f9fa',
     borderBottomWidth: 1,
     borderBottomColor: '#dee2e6',
+    alignItems: 'center',
   },
-  name: { fontSize: 24, fontWeight: 'bold' },
+  image: { width: 200, height: 280, marginBottom: 12, borderRadius: 8 },
+  name: { fontSize: 24, fontWeight: 'bold', textAlign: 'center' },
   set: { fontSize: 16, color: '#6c757d', marginTop: 5 },
   number: { fontSize: 14, color: '#6c757d', marginTop: 2 },
   section: {
@@ -119,7 +223,21 @@ const styles = StyleSheet.create({
   price: { fontSize: 32, fontWeight: 'bold', color: '#E63946' },
   priceDetail: { fontSize: 14, color: '#6c757d', marginTop: 5 },
   updated: { fontSize: 12, color: '#adb5bd', marginTop: 5 },
+  refreshButton: {
+    backgroundColor: '#E63946',
+    paddingVertical: 12,
+    borderRadius: 10,
+    alignItems: 'center',
+    marginTop: 14,
+  },
+  refreshText: { color: '#fff', fontWeight: 'bold', fontSize: 14 },
+  disabled: { opacity: 0.6 },
+  message: { marginTop: 10, color: '#495057', textAlign: 'center' },
   detail: { fontSize: 16, marginBottom: 8 },
+  sourceLink: { padding: 20, alignItems: 'center' },
+  sourceLinkText: { color: '#E63946', fontWeight: 'bold', fontSize: 15 },
+  attribution: { textAlign: 'center', color: '#adb5bd', fontSize: 12, paddingBottom: 8 },
+  link: { color: '#E63946', textDecorationLine: 'underline' },
   deleteButton: {
     margin: 20,
     padding: 15,

@@ -6,12 +6,9 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
-    "splash": {
-      "image": "./assets/splash.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#ffffff"
-    },
-    "assetBundlePatterns": ["**/*"],
+    "assetBundlePatterns": [
+      "**/*"
+    ],
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.cardistry.app"
@@ -22,7 +19,9 @@
         "backgroundColor": "#ffffff"
       },
       "package": "com.cardistry.app",
-      "permissions": ["CAMERA"]
+      "permissions": [
+        "CAMERA"
+      ]
     },
     "plugins": [
       [
@@ -31,6 +30,11 @@
           "cameraPermission": "Permitir acesso à câmera para escanear cartas Pokémon"
         }
       ]
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "c73cd9cc-d311-460f-ac07-74f176f43bc2"
+      }
+    }
   }
 }

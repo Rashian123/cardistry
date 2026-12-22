@@ -1,0 +1,12 @@
+{
+  "name": "card-scanner",
+  "version": "0.1.0",
+  "description": "Local Cardistry native scanner: CameraX preview + bundled ML Kit text recognition with line geometry",
+  "main": "index.js",
+  "private": true,
+  "peerDependencies": {
+    "expo": "*",
+    "react": "*",
+    "react-native": "*"
+  }
+}
