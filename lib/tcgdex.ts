@@ -11,20 +11,29 @@ import { normalizeKey, parseCardNumber } from './card-number';
 import { getCacheEntry, setCacheEntry } from './db';
 import {
   canonicalNumberKey,
+  firstMatch,
   localIdCanonical,
+  scoreCardMatch,
   tcgdexImageUrl,
   tcgdexLocalIdCandidates,
   tcgdexSetCandidates,
   tcgdexSetMypCode,
+  type CardMatchHints,
   type TcgdexCard,
 } from './tcgdex-catalog';
 
-export type { TcgdexCard } from './tcgdex-catalog';
+export type { CardMatchHints, TcgdexCard } from './tcgdex-catalog';
 
 export const TCGDEX_URL = 'https://tcgdex.dev';
 export const TCGDEX_BASE = 'https://api.tcgdex.net/v2';
 
 export type TcgdexCheck =
+  | { status: 'found'; card: TcgdexCard; cached: boolean; confidence: number; mismatches: string[] }
+  | { status: 'not_found'; message: string; cached: boolean }
+  | { status: 'unknown'; reason: string };
+
+/** Internal result of a lookup/cache read, before the OCR-hints confidence score is attached. */
+type RawTcgdexCheck =
   | { status: 'found'; card: TcgdexCard; cached: boolean }
   | { status: 'not_found'; message: string; cached: boolean }
   | { status: 'unknown'; reason: string };
@@ -38,9 +47,14 @@ type JsonResult =
   | { kind: 'not_found' }
   | { kind: 'error'; reason: string };
 
-async function fetchJson(path: string): Promise<JsonResult> {
+async function fetchJson(path: string, externalSignal?: AbortSignal): Promise<JsonResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener('abort', onExternalAbort);
+  }
   try {
     const res = await fetch(`${TCGDEX_BASE}${path}`, {
       headers: { Accept: 'application/json' },
@@ -56,6 +70,7 @@ async function fetchJson(path: string): Promise<JsonResult> {
     return { kind: 'error', reason: aborted ? 'timeout' : 'network' };
   } finally {
     clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
   }
 }
 
@@ -77,6 +92,11 @@ function cardFromSetResponse(data: unknown, fallbackSetId: string): TcgdexCard |
     setId,
     setName: typeof set?.name === 'string' ? set.name : null,
     setMypCode: tcgdexSetMypCode(setId),
+    // These only come from this direct detail response, not the brief search result below.
+    hp: typeof obj.hp === 'number' ? obj.hp : null,
+    stage: typeof obj.stage === 'string' ? obj.stage : null,
+    evolveFrom: typeof obj.evolveFrom === 'string' ? obj.evolveFrom : null,
+    illustrator: typeof obj.illustrator === 'string' ? obj.illustrator : null,
   };
 }
 
@@ -111,7 +131,7 @@ function cacheKey(name: string, number: string, edition?: string | null): string
   return `tcgdex:check:${ed}|${num}|${normalizeKey(name)}`;
 }
 
-async function readCache(key: string): Promise<TcgdexCheck | null> {
+async function readCache(key: string): Promise<RawTcgdexCheck | null> {
   const entry = await getCacheEntry(key).catch(() => null);
   if (!entry) return null;
   let parsed: unknown;
@@ -133,7 +153,7 @@ async function readCache(key: string): Promise<TcgdexCheck | null> {
   return null;
 }
 
-async function writeCache(key: string, result: TcgdexCheck): Promise<void> {
+async function writeCache(key: string, result: RawTcgdexCheck): Promise<void> {
   if (result.status === 'unknown') return;
   await setCacheEntry(key, JSON.stringify(result)).catch(() => {});
 }
@@ -142,42 +162,56 @@ async function lookup(
   name: string,
   number: string,
   edition?: string | null
-): Promise<TcgdexCheck> {
+): Promise<RawTcgdexCheck> {
   const setIds = tcgdexSetCandidates(edition, number);
   const localIds = tcgdexLocalIdCandidates(number);
   let networkError = false;
 
-  // 1) Direct set + localId lookup (exact, single request per candidate).
+  // 1) Direct set + localId lookup. Every candidate pairing (usually 1-8: a couple of sets
+  // times a couple of zero-padding variants) is fired in parallel instead of one-by-one, so
+  // trying several guesses costs one round trip, not several in series. The moment one
+  // candidate resolves to a real card the rest are aborted.
   if (setIds.length > 0 && localIds.length > 0) {
-    let attempts = 0;
+    const pairs: Array<{ setId: string; localId: string }> = [];
     for (const setId of setIds) {
-      for (const localId of localIds) {
-        attempts += 1;
-        const res = await fetchJson(
-          `/en/sets/${encodeURIComponent(setId)}/${encodeURIComponent(localId)}`
-        );
-        if (res.kind === 'ok') {
-          const card = cardFromSetResponse(res.data, setId);
-          if (card) {
-            return {
-              status: 'found',
-              card: { ...card, setMypCode: card.setMypCode ?? tcgdexSetMypCode(setId) ?? null },
-              cached: false,
-            };
-          }
-          continue;
-        }
-        if (res.kind === 'error') {
-          networkError = true;
-          // Network hiccup: stop trying variants; caller falls back to MYP.
-          return { status: 'unknown', reason: res.reason };
-        }
+      for (const localId of localIds) pairs.push({ setId, localId });
+    }
+
+    const controller = new AbortController();
+    const attempts = pairs.map(({ setId, localId }) =>
+      fetchJson(`/en/sets/${encodeURIComponent(setId)}/${encodeURIComponent(localId)}`, controller.signal).then(
+        (res) => ({ res, setId })
+      )
+    );
+
+    const hit = await firstMatch(attempts, (a) => a.res.kind === 'ok');
+    if (hit) {
+      const card = cardFromSetResponse(hit.res.kind === 'ok' ? hit.res.data : null, hit.setId);
+      if (card) {
+        controller.abort(); // we have a winner, stop the remaining in-flight requests
+        return {
+          status: 'found',
+          card: { ...card, setMypCode: card.setMypCode ?? tcgdexSetMypCode(hit.setId) ?? null },
+          cached: false,
+        };
       }
     }
 
+    // No direct hit (or a malformed response slipped through `firstMatch`): every attempt
+    // has settled by now (firstMatch only resolves null once all promises are done).
+    const results = await Promise.all(attempts);
+    const anyError = results.some((r) => r.res.kind === 'error');
+    const allNotFound = results.every((r) => r.res.kind === 'not_found');
+    networkError = anyError;
+
+    if (anyError && !allNotFound) {
+      // Some candidates failed (timeout/network) while we can't be sure the others covered
+      // every real possibility: treat as a hiccup, caller falls back to MYP.
+      return { status: 'unknown', reason: 'network' };
+    }
     // Every mapped set/number combination returned 404. TCGdex may lag behind new
     // releases, so this is only a hint — callers still check MYP Cards (authority).
-    if (setIds.length === 1 && attempts > 0) {
+    if (setIds.length === 1 && allNotFound && results.length > 0) {
       return { status: 'not_found', message: notFoundMessage(name, number, edition), cached: false };
     }
   }
@@ -219,33 +253,45 @@ async function lookup(
 
 /**
  * Checks whether the card exists in the TCGdex catalog.
- * - `found`: card data (canonical English name, set id, image base URL...).
+ * - `found`: card data (canonical English name, set id, image base URL...) plus a
+ *   `confidence` score (0-100) and `mismatches` from cross-checking `ocrHints`
+ *   (hp/stage/evolveFrom) against the catalog entry — all fields we already have for
+ *   free from the same response, so this never costs an extra request.
  * - `not_found`: a mapped set was queried and the card does not exist there (definitive).
  * - `unknown`: no set mapping, invalid input or network failure.
  *
  * IMPORTANT: `not_found` is only a catalog hint, never a final rejection. TCGdex is
  * community-maintained and can lag behind MYP Cards on release day, so callers must
- * still try MYP Cards before rejecting a user's card.
+ * still try MYP Cards before rejecting a user's card. A `found` result with low
+ * `confidence` is also only a hint that the OCR reading and the matched card disagree on
+ * details (e.g. wrong number/print); callers should fall back to the slower MYP check
+ * instead of trusting it blindly.
  */
 export async function checkCardInTcgdex(
   name: string,
   number: string,
-  edition?: string | null
+  edition?: string | null,
+  ocrHints?: CardMatchHints | null
 ): Promise<TcgdexCheck> {
   const parsed = parseCardNumber(number);
   if (!parsed) return { status: 'unknown', reason: 'invalid_number' };
 
   const key = cacheKey(name, number, edition);
-  const cached = await readCache(key);
-  if (cached) return cached;
+  let result: RawTcgdexCheck | null = await readCache(key);
 
-  try {
-    const result = await lookup(name, number, edition);
-    await writeCache(key, result);
-    return result;
-  } catch {
-    return { status: 'unknown', reason: 'unexpected_error' };
+  if (!result) {
+    try {
+      result = await lookup(name, number, edition);
+      await writeCache(key, result);
+    } catch {
+      result = { status: 'unknown', reason: 'unexpected_error' };
+    }
   }
+
+  if (result.status !== 'found') return result;
+
+  const { confidence, mismatches } = scoreCardMatch(ocrHints, result.card);
+  return { ...result, confidence, mismatches };
 }
 
 /** Low-res card image URL from a TCGdex card, ready for React Native <Image>. */

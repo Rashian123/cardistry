@@ -11,14 +11,20 @@ if (!buildDir) {
 const catalog = require(path.join(buildDir, 'tcgdex-catalog.js'));
 
 const cases = [];
+const pending = [];
+// `fn` may be sync or async; either way the summary waits for it before printing.
 function test(label, fn) {
-  try {
-    fn();
-    cases.push(`ok   ${label}`);
-  } catch (err) {
-    console.error(`FAIL ${label}: ${err.message}`);
-    process.exitCode = 1;
-  }
+  pending.push(
+    Promise.resolve()
+      .then(fn)
+      .then(() => {
+        cases.push(`ok   ${label}`);
+      })
+      .catch((err) => {
+        console.error(`FAIL ${label}: ${err.message}`);
+        process.exitCode = 1;
+      })
+  );
 }
 
 test('MEP 096 -> mep / localId 096', () => {
@@ -78,9 +84,79 @@ test('unknown printed code has no mapping (caller falls back to name search)', (
   assert.deepEqual(catalog.tcgdexSetCandidates('ZZZ', '079'), []);
 });
 
-if (process.exitCode) {
-  console.error('\nSome catalog checks failed');
-} else {
-  for (const line of cases) console.log(line);
-  console.log(`\nAll ${cases.length} catalog checks passed`);
-}
+test('scoreCardMatch: no OCR hints never penalizes', () => {
+  const { confidence, mismatches } = catalog.scoreCardMatch(null, { hp: 330, stage: 'Stage2', evolveFrom: 'Charmeleon' });
+  assert.equal(confidence, 100);
+  assert.deepEqual(mismatches, []);
+});
+
+test('scoreCardMatch: missing data on either side is never penalized', () => {
+  const { confidence } = catalog.scoreCardMatch({ hp: 330 }, { hp: null, stage: null, evolveFrom: null });
+  assert.equal(confidence, 100);
+});
+
+test('scoreCardMatch: matching hp/stage/evolveFrom keeps full confidence', () => {
+  const { confidence, mismatches } = catalog.scoreCardMatch(
+    { hp: 330, stage: 'stage2', evolveFrom: 'Charmeleon' },
+    { hp: 330, stage: 'Stage2', evolveFrom: 'Charmeleon' }
+  );
+  assert.equal(confidence, 100);
+  assert.deepEqual(mismatches, []);
+});
+
+test('scoreCardMatch: hp mismatch lowers confidence below the fast-path threshold', () => {
+  const { confidence, mismatches } = catalog.scoreCardMatch({ hp: 90 }, { hp: 330, stage: null, evolveFrom: null });
+  assert.ok(confidence < 60, `expected < 60, got ${confidence}`);
+  assert.equal(mismatches.length, 1);
+});
+
+test('scoreCardMatch: stage mismatch lowers confidence', () => {
+  const { confidence } = catalog.scoreCardMatch({ stage: 'basic' }, { hp: null, stage: 'Stage2', evolveFrom: null });
+  assert.ok(confidence <= 70, `expected <= 70, got ${confidence}`);
+});
+
+test('scoreCardMatch: evolveFrom substring is not a mismatch (OCR truncation)', () => {
+  const { confidence } = catalog.scoreCardMatch(
+    { evolveFrom: 'Charmele' },
+    { hp: null, stage: null, evolveFrom: 'Charmeleon' }
+  );
+  assert.equal(confidence, 100);
+});
+
+test('scoreCardMatch: compounding mismatches drop confidence further', () => {
+  const { confidence, mismatches } = catalog.scoreCardMatch(
+    { hp: 90, stage: 'basic', evolveFrom: 'Bulbasaur' },
+    { hp: 330, stage: 'Stage2', evolveFrom: 'Charmeleon' }
+  );
+  assert.ok(confidence <= 10, `expected <= 10, got ${confidence}`);
+  assert.equal(mismatches.length, 3);
+});
+
+test('firstMatch: resolves as soon as a predicate-matching promise settles', async () => {
+  const slow = new Promise((resolve) => setTimeout(() => resolve('slow-miss'), 40));
+  const fast = Promise.resolve('fast-hit');
+  const result = await catalog.firstMatch([slow, fast], (v) => v === 'fast-hit');
+  assert.equal(result, 'fast-hit');
+});
+
+test('firstMatch: resolves null once every candidate misses', async () => {
+  const result = await catalog.firstMatch([Promise.resolve('a'), Promise.resolve('b')], (v) => v === 'z');
+  assert.equal(result, null);
+});
+
+test('firstMatch: a rejected promise does not break the race', async () => {
+  const result = await catalog.firstMatch(
+    [Promise.reject(new Error('boom')), Promise.resolve('hit')],
+    (v) => v === 'hit'
+  );
+  assert.equal(result, 'hit');
+});
+
+Promise.all(pending).then(() => {
+  if (process.exitCode) {
+    console.error('\nSome catalog checks failed');
+  } else {
+    for (const line of cases) console.log(line);
+    console.log(`\nAll ${cases.length} catalog checks passed`);
+  }
+});

@@ -17,9 +17,12 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { normalizeEditionCode, parseCardNumber } from '@/lib/card-number';
 import { addToCollection, recordPriceHistory } from '@/lib/db';
+import type { CardStage } from '@/lib/ocr';
 import { enqueuePriceUpdate, subscribePriceUpdates } from '@/lib/price-updates';
 import { fetchPrice, MYP_CARDS_URL } from '@/lib/prices';
 import { checkCardInTcgdex, tcgdexPreviewImage } from '@/lib/tcgdex';
+
+const VALID_STAGES = new Set(['basic', 'stage1', 'stage2']);
 
 function formatBRL(value?: number | null): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—';
@@ -35,8 +38,19 @@ type LastAdded = {
   loadingPrice: boolean;
 };
 
+// Keep in sync with app/index.tsx's CONFIDENCE_FAST_PATH.
+const CONFIDENCE_FAST_PATH = 60;
+
 export default function ManualAddScreen() {
-  const params = useLocalSearchParams<{ name?: string; number?: string; edition?: string; captured?: string }>();
+  const params = useLocalSearchParams<{
+    name?: string;
+    number?: string;
+    edition?: string;
+    captured?: string;
+    hp?: string;
+    stage?: string;
+    evolveFrom?: string;
+  }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const busyRef = useRef(false);
@@ -112,11 +126,17 @@ export default function ManualAddScreen() {
 
     try {
       // 1) Free TCGdex catalog check. A hit validates the card and gives us the set; a
-      //    miss/hiccup is only a hint (TCGdex can lag behind new MYP releases).
-      const check = await checkCardInTcgdex(name, number, edition);
+      //    miss/hiccup is only a hint (TCGdex can lag behind new MYP releases). The
+      //    structured fields captured from the camera (if any) score the match for free.
+      const hp = typeof params.hp === 'string' && params.hp ? Number(params.hp) : null;
+      const stage: CardStage =
+        typeof params.stage === 'string' && VALID_STAGES.has(params.stage) ? (params.stage as CardStage) : null;
+      const evolveFrom = typeof params.evolveFrom === 'string' && params.evolveFrom ? params.evolveFrom : null;
+      const check = await checkCardInTcgdex(name, number, edition, { hp, stage, evolveFrom });
 
-      // 2) Confirmed in TCGdex: add now, fetch MYP price in the background queue.
-      if (check.status === 'found') {
+      // 2) Confirmed in TCGdex with a confident match: add now, fetch MYP price in the
+      //    background queue — the fast path.
+      if (check.status === 'found' && check.confidence >= CONFIDENCE_FAST_PATH) {
         const storedName = check.card.name || name;
         const storedNumber = parseCardNumber(number)?.display || number;
         const editionCode = check.card.setMypCode || normalizeEditionCode(edition) || '';
@@ -139,10 +159,17 @@ export default function ManualAddScreen() {
         return;
       }
 
-      // 3) TCGdex could not confirm it (unmapped edition / new release / offline):
-      //    blocking MYP lookup, the final authority for the card + price.
+      // 3) TCGdex matched something but the structured fields (HP/stage/evolves-from)
+      //    disagree with it — possibly the wrong number/print. Skip the fast path and let
+      //    MYP Cards confirm (still preferring the exact set/number code lookup).
       setMessage('Consultando preço no MYP Cards...');
-      const result = await fetchPrice(name, number, edition);
+      const editionCode = check.status === 'found' ? check.card.setMypCode || normalizeEditionCode(edition) || '' : '';
+      const result =
+        check.status === 'found'
+          ? await fetchPrice(name, number, editionCode || edition, { skipTcgdexCheck: true, preferCodeLookup: true })
+          : // 4) TCGdex could not confirm it (unmapped edition / new release / offline):
+            //    blocking MYP lookup, the final authority for the card + price.
+            await fetchPrice(name, number, edition);
       if (result.status === 'error') {
         setMessage(result.message);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});

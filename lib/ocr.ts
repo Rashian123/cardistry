@@ -18,6 +18,9 @@ export type OcrLine = {
   height?: number;
 };
 
+/** Normalized evolution stage, independent of language ("BÁSICO"/"Basic" -> "basic"). */
+export type CardStage = 'basic' | 'stage1' | 'stage2' | null;
+
 export type RecognizedCard = {
   name: string | null;
   nameCandidates: string[];
@@ -25,6 +28,14 @@ export type RecognizedCard = {
   number: string | null;
   /** Edition/set code printed on the card (e.g. "MEP", "SVI", "SWSHP"), when readable. */
   edition: string | null;
+  /** Printed HP/PS value, when readable (e.g. 330). Used to cross-check catalog matches. */
+  hp: number | null;
+  /** Evolution stage read from the small label above the title, when present. */
+  stage: CardStage;
+  /** "Evolui de X" / "Evolves from X" target name, when printed. */
+  evolveFrom: string | null;
+  /** Illustrator credit ("Ilus. X" / "Illus. X"), when printed. */
+  illustrator: string | null;
   text: string;
   hasGeometry: boolean;
 };
@@ -93,6 +104,100 @@ const STAGE_KEYS = new Set([
   'stage 2 pokemon',
 ]);
 
+function levenshtein(a: string, b: string): number {
+  if (a === b) return 0;
+  if (a.length === 0) return b.length;
+  if (b.length === 0) return a.length;
+  const prev = new Array<number>(b.length + 1);
+  const curr = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j += 1) prev[j] = j;
+  for (let i = 1; i <= a.length; i += 1) {
+    curr[0] = i;
+    const ca = a[i - 1];
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = ca === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= b.length; j += 1) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
+
+function normalizeStageOcrToken(token: string): string {
+  return token
+    .replace(/[0]/g, 'o')
+    .replace(/[1l|!]/g, 'i')
+    .replace(/[5]/g, 's')
+    .replace(/[68]/g, 'b')
+    .replace(/[q]/g, 'g')
+    .replace(/[3]/g, 'e');
+}
+
+function fuzzyStageWord(rawWord: string): CardStage {
+  const w = normalizeStageOcrToken(rawWord);
+  if (!w) return null;
+  if (w.length >= 4 && w.length <= 7 && (w === 'basico' || w === 'asico' || levenshtein(w, 'basico') <= 1)) {
+    return 'basic';
+  }
+  if (w.length >= 4 && w.length <= 6 && (w === 'basic' || levenshtein(w, 'basic') <= 1)) {
+    return 'basic';
+  }
+  if (w.length >= 6 && w.length <= 8 && (w === 'estagio' || levenshtein(w, 'estagio') <= 1)) {
+    return 'stage1';
+  }
+  if (w.length >= 4 && w.length <= 6 && (w === 'stage' || levenshtein(w, 'stage') <= 1)) {
+    return 'stage1';
+  }
+  return null;
+}
+
+/**
+ * Maps a stage label key ("estagio 2", "stage 1 pokemon", or OCR-corrupted variants
+ * like "asico", "gasico", "baslco", "bás1co", "stagio 1", "tage 2") to a normalized stage.
+ */
+function stageFromLabelKey(key: string): CardStage {
+  if (!key) return null;
+  if (STAGE_KEYS.has(key)) {
+    if (key.includes('2')) return 'stage2';
+    if (key.includes('1')) return 'stage1';
+    return 'basic';
+  }
+
+  let tokens = key.split(' ').filter(Boolean);
+  if (tokens.length === 0 || tokens.length > 3) return null;
+
+  // Drop optional "pokemon" word around stage labels ("pokemon gasico", "asico pokemon").
+  tokens = tokens.filter((t) => t !== 'pokemon' && t !== 'pokmon');
+  // Drop a single stray OCR noise character adjacent to the stage word ("i asico", "d basico").
+  if (tokens.length === 2 && tokens[0].length === 1 && !/^[12]$/.test(tokens[0])) {
+    tokens = [tokens[1]];
+  }
+  if (tokens.length === 0 || tokens.length > 2) return null;
+
+  let word = tokens[0];
+  let level: '1' | '2' | null = null;
+  if (tokens.length === 2) {
+    if (tokens[1] === '1' || tokens[1] === 'i' || tokens[1] === 'l') level = '1';
+    else if (tokens[1] === '2' || tokens[1] === 'z') level = '2';
+    else return null;
+  } else {
+    // Handle glued stage numbers: "estagio1", "stage2", "stagio2"
+    const glued = word.match(/^([a-z0-9]{4,8})([12])$/);
+    if (glued) {
+      word = glued[1];
+      level = glued[2] as '1' | '2';
+    }
+  }
+
+  const base = fuzzyStageWord(word);
+  if (!base) return null;
+  if (base === 'basic') {
+    return level === null ? 'basic' : null;
+  }
+  if (level === '2') return 'stage2';
+  return 'stage1';
+}
+
 const LABEL_KEYS = new Set([
   ...STAGE_KEYS,
   'habilidade',
@@ -149,9 +254,9 @@ const LABEL_KEYS = new Set([
 const REJECT_PREFIX_RE =
   /^(?:evolui de|evolves from|habilidade|ability|ataque|attack|pokemon power|poke body|poke power|ilust|illus|illust|regulamento|regulation|fraqueza|weakness|resistencia|resistance|recuo|retreat|regras|rules|efeito|effect|descricao|description)\b/;
 
-// "BÁSICO Charizard" / "Basic: Charizard" -> "Charizard"
+// "BÁSICO Charizard" / "ÁSICO Swablu" / "gásico Pikachu" / "Basic: Charizard" -> "Charizard"
 const STAGE_PREFIX_RE =
-  /^(?:b[áa]sico|basic|est[áa]gio\s*[12]?|stage\s*[12]?)(?:\s*[:\-–—]\s*|\s+)/i;
+  /^(?:[bgpdrh86]?[áa]s[i1l]c[o0]?|bas[i1l]c|est[áa][gq][i1l][o0]\s*[12]?|s?tage\s*[12]?)(?:\s*[:\-–—]\s*|\s+)/i;
 
 const ALLOWED_NAME_RE = /^[A-Za-zÀ-ÖØ-öø-ÿ0-9♀♂'’.\-:& ]+$/;
 
@@ -209,6 +314,7 @@ function validateCandidate(text: string): string | null {
   const key = labelKey(t);
   if (!key) return null;
   if (LABEL_KEYS.has(key)) return null;
+  if (stageFromLabelKey(key) !== null) return null;
   if (REJECT_PREFIX_RE.test(key)) return null;
   return t;
 }
@@ -628,6 +734,53 @@ function extractNumber(lines: BoxLine[], medianH: number, hasGeometry: boolean):
   return candidates[0].value;
 }
 
+const HP_RE = /\b(\d{2,3})\s*(?:HP|PS)\b|\b(?:HP|PS)\s*[:.]?\s*(\d{2,3})\b/i;
+const EVOLVE_FROM_RE = /^(?:evolui de|evolves from)\s*[:\-–—]?\s*(.+)$/i;
+const ILLUSTRATOR_RE = /^(?:ilus\.?|illus\.?|illustrator|ilustrador)\s*[:.]?\s*(.+)$/i;
+
+/** Reads the printed HP/PS value (e.g. "120 HP", "HP 330"). First match wins (HP is printed once). */
+function extractHp(lines: BoxLine[]): number | null {
+  for (const line of lines) {
+    const match = line.text.match(HP_RE);
+    if (!match) continue;
+    const digits = match[1] || match[2];
+    const value = parseInt(digits, 10);
+    if (Number.isFinite(value) && value >= 10 && value <= 400) return value;
+  }
+  return null;
+}
+
+/** Reads the evolution stage label ("BÁSICO", "Estágio 2", "Stage 1"). */
+function extractStage(lines: BoxLine[]): CardStage {
+  for (const line of lines) {
+    const stage = stageFromLabelKey(labelKey(line.text));
+    if (stage) return stage;
+  }
+  return null;
+}
+
+/** Reads "Evolui de X" / "Evolves from X", when printed near the title. */
+function extractEvolveFrom(lines: BoxLine[]): string | null {
+  for (const line of lines) {
+    const match = line.text.trim().match(EVOLVE_FROM_RE);
+    if (!match) continue;
+    const name = match[1].replace(/\s+/g, ' ').trim().replace(/[.,;:]+$/, '');
+    if (name && name.length <= 36 && ALLOWED_NAME_RE.test(name)) return name;
+  }
+  return null;
+}
+
+/** Reads the illustrator credit ("Ilus. X" / "Illus. X"). */
+function extractIllustrator(lines: BoxLine[]): string | null {
+  for (const line of lines) {
+    const match = line.text.trim().match(ILLUSTRATOR_RE);
+    if (!match) continue;
+    const name = match[1].replace(/\s+/g, ' ').trim().replace(/[.,;:]+$/, '');
+    if (name && name.length <= 48) return name;
+  }
+  return null;
+}
+
 function mergeTitleSuffix(top: NameCandidate, boxedLines: BoxLine[]): string {
   let name = top.text;
   const titleLine = boxedLines.find((l) => l.index === top.lineIndex);
@@ -779,7 +932,7 @@ export function parseCardLines(input: OcrLine[]): RecognizedCard {
           s.y < line.y &&
           line.y - (s.y + s.h) <= Math.max(line.h * 2.2, 0.06) &&
           Math.abs(s.x - line.x) <= Math.max(line.w * 0.5, 0.12) &&
-          STAGE_KEYS.has(labelKey(s.text))
+          stageFromLabelKey(labelKey(s.text)) !== null
       );
       if (hasStageAbove) score += 8;
     } else {
@@ -816,12 +969,23 @@ export function parseCardLines(input: OcrLine[]): RecognizedCard {
 
   const topScore = deduped.length > 0 ? Math.round(deduped[0].score) : 0;
 
+  // Structured fields: pure local extraction, zero added latency. Used later to cross-check
+  // a TCGdex catalog match (hp/stage/evolveFrom) before trusting it blindly.
+  const hp = extractHp(rawLines);
+  const stage = extractStage(rawLines);
+  const evolveFrom = extractEvolveFrom(rawLines);
+  const illustrator = extractIllustrator(rawLines);
+
   return {
     name: nameCandidates[0] ?? null,
     nameCandidates,
     nameScore: topScore,
     number,
     edition,
+    hp,
+    stage,
+    evolveFrom,
+    illustrator,
     text: fullText,
     hasGeometry,
   };

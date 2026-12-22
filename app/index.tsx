@@ -32,6 +32,12 @@ import {
 
 const CARD_ASPECT_RATIO = 63 / 88;
 
+// A TCGdex match is trusted immediately (fast path) when its confidence score — hp/stage/
+// evolveFrom cross-checked against the OCR reading, all for free — is at least this. Lower
+// scores mean a clear structured mismatch (likely a misread number/print), so we fall back
+// to the slower MYP confirmation instead of trusting the match blindly.
+const CONFIDENCE_FAST_PATH = 60;
+
 const SCANNER_AVAILABLE = isCardScannerAvailable();
 const ScannerView = getCardScannerView();
 
@@ -326,11 +332,18 @@ export default function ScanScreen() {
 
       try {
         // 1) Free TCGdex catalog check. A hit validates the card and gives us the set;
-        //    a miss/hiccup is only a hint (TCGdex can lag behind new releases).
-        const check = await checkCardInTcgdex(candidate.name, candidate.number, candidate.edition);
+        //    a miss/hiccup is only a hint (TCGdex can lag behind new releases). Passing the
+        //    structured OCR fields costs nothing extra (same response) but lets us score
+        //    confidence in the match.
+        const check = await checkCardInTcgdex(candidate.name, candidate.number, candidate.edition, {
+          hp: candidate.hp,
+          stage: candidate.stage,
+          evolveFrom: candidate.evolveFrom,
+        });
 
-        // 2) Confirmed in TCGdex: save the card now and fetch the MYP price in background.
-        if (check.status === 'found') {
+        // 2) Confirmed in TCGdex with a confident match: save the card now and fetch the
+        //    MYP price in background — the fast path for the vast majority of scans.
+        if (check.status === 'found' && check.confidence >= CONFIDENCE_FAST_PATH) {
           const parsedNumber = parseCardNumber(candidate.number);
           const storedName = check.card.name || candidate.name;
           const storedNumber = parsedNumber?.display || candidate.number.trim();
@@ -346,7 +359,25 @@ export default function ScanScreen() {
           return;
         }
 
-        // 3) TCGdex could not confirm it (unmapped edition / new release / offline): keep
+        // 3) TCGdex matched something but the OCR details (HP/stage/evolves-from) disagree
+        //    with it — likely a misread number/print. Skip the fast path and let MYP Cards
+        //    confirm (still preferring the exact set/number code lookup, no name re-check).
+        if (check.status === 'found') {
+          const editionCode = check.card.setMypCode || normalizeEditionCode(candidate.edition) || '';
+          const result = await fetchPrice(candidate.name, candidate.number, editionCode || candidate.edition, {
+            skipTcgdexCheck: true,
+            preferCodeLookup: true,
+          });
+          if (result.status === 'error') {
+            setMessage(result.message);
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+            return;
+          }
+          await storeCard(candidate.name, candidate.number, result.data);
+          return;
+        }
+
+        // 4) TCGdex could not confirm it (unmapped edition / new release / offline): keep
         //    the blocking MYP lookup, the final authority for the card + price.
         const result = await fetchPrice(candidate.name, candidate.number, candidate.edition);
         if (result.status === 'error') {
@@ -420,7 +451,15 @@ export default function ScanScreen() {
         tracker.reset();
         router.push({
           pathname: '/manual',
-          params: { name, number, edition, captured: '1' },
+          params: {
+            name,
+            number,
+            edition,
+            captured: '1',
+            hp: parsed.hp != null ? String(parsed.hp) : '',
+            stage: parsed.stage || '',
+            evolveFrom: parsed.evolveFrom || '',
+          },
         });
       } else {
         setMessage('Não consegui ler a carta. Aproxime e tente novamente ou adicione pelo menu ☰.');

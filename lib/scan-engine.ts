@@ -9,7 +9,7 @@
 // Once a candidate triggers, it is suppressed while the same card stays in view so a
 // stationary card is not added over and over; swapping to another card works right away.
 import { normalizeEditionCode, normalizeKey, parseCardNumber } from './card-number';
-import type { RecognizedCard } from './ocr';
+import type { CardStage, RecognizedCard } from './ocr';
 
 export type ScanCandidate = {
   /** Unique key: normalized name + canonical number. */
@@ -18,6 +18,10 @@ export type ScanCandidate = {
   number: string;
   /** Edition/set code seen in at least one frame (e.g. "MEP"), used for slashless promos. */
   edition?: string | null;
+  /** Structured fields seen in any frame, used to cross-check a TCGdex match (no extra cost). */
+  hp?: number | null;
+  stage?: CardStage;
+  evolveFrom?: string | null;
   nameKey: string;
   numberKey: string;
   nameScore: number;
@@ -116,6 +120,9 @@ export class CardScanTracker {
         existing.lastSeenAt = now;
         existing.number = number.display;
         if (edition) existing.edition = edition;
+        if (parsed.hp != null) existing.hp = parsed.hp;
+        if (parsed.stage) existing.stage = parsed.stage;
+        if (parsed.evolveFrom) existing.evolveFrom = parsed.evolveFrom;
         if (isTop) {
           existing.topFrames += 1;
           existing.name = rawName;
@@ -127,6 +134,9 @@ export class CardScanTracker {
           name: rawName,
           number: number.display,
           edition: edition || null,
+          hp: parsed.hp ?? null,
+          stage: parsed.stage ?? null,
+          evolveFrom: parsed.evolveFrom ?? null,
           nameKey,
           numberKey: number.canonical,
           nameScore: parsed.nameScore || 0,
@@ -157,6 +167,9 @@ export class CardScanTracker {
       name: chosen.name,
       number: chosen.number,
       edition: chosen.edition ?? null,
+      hp: chosen.hp ?? null,
+      stage: chosen.stage ?? null,
+      evolveFrom: chosen.evolveFrom ?? null,
       nameKey: chosen.nameKey,
       numberKey: chosen.numberKey,
       nameScore: chosen.nameScore,

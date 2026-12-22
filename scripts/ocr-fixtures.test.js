@@ -37,7 +37,15 @@ const fixtures = [
       line('Illus. Mitsuhiro Arita', 0.08, 0.93, 0.3, 0.015),
       line('4/102 *', 0.8, 0.94, 0.12, 0.016),
     ],
-    expect: { name: 'Charizard', number: '004/102', edition: null },
+    expect: {
+      name: 'Charizard',
+      number: '004/102',
+      edition: null,
+      hp: 120,
+      stage: null,
+      evolveFrom: 'Charmeleon',
+      illustrator: 'Mitsuhiro Arita',
+    },
   },
   {
     label: 'Scarlet & Violet (number bottom-left)',
@@ -50,7 +58,7 @@ const fixtures = [
       line('weakness', 0.08, 0.88, 0.12, 0.014),
       line('G SVI EN 057/198', 0.05, 0.955, 0.25, 0.014),
     ],
-    expect: { name: 'Pikachu ex', number: '057/198', edition: 'SV1' },
+    expect: { name: 'Pikachu ex', number: '057/198', edition: 'SV1', hp: 200, stage: 'basic' },
   },
   {
     label: 'MEP Zapdos 098 (no set total)',
@@ -62,7 +70,7 @@ const fixtures = [
       line('weakness', 0.08, 0.88, 0.12, 0.014),
       line('I MEP EN 098', 0.05, 0.955, 0.2, 0.014),
     ],
-    expect: { name: 'Zapdos', number: '098', edition: 'MEP' },
+    expect: { name: 'Zapdos', number: '098', edition: 'MEP', hp: 120, stage: 'basic' },
   },
   {
     label: 'SWSH promo (slashless bottom-right)',
@@ -260,7 +268,7 @@ const fixtures = [
       line('2026 Pokémon/Nintendo/Creatures/GAME FREAK', 0.42, 0.71, 0.5, 0.008),
       line('O DURn 081/103 O', 0.31, 0.69, 0.26, 0.017),
     ],
-    expect: { name: 'Swablu', number: '081/103', edition: null },
+    expect: { name: 'Swablu', number: '081/103', edition: null, stage: 'basic' },
   },
   {
     // Partial OCR (only title + attacks read): attack damage "20" must not be taken as
@@ -277,6 +285,27 @@ const fixtures = [
     expect: { name: 'Swablu', number: null, edition: null },
   },
   {
+    label: 'structured fields in Portuguese (Estágio 2, Ilus.)',
+    lines: [
+      line('Estágio 2', 0.06, 0.03, 0.12, 0.018),
+      line('Charizard', 0.12, 0.05, 0.4, 0.045),
+      line('PS 330', 0.7, 0.045, 0.18, 0.03),
+      line('Evolui de Charmeleon', 0.1, 0.01, 0.3, 0.015),
+      line('Vórtice Explosivo', 0.15, 0.68, 0.3, 0.03),
+      line('Ilus. PLANETA Mochizuki', 0.08, 0.93, 0.3, 0.015),
+      line('4/102', 0.8, 0.94, 0.1, 0.014),
+    ],
+    expect: {
+      name: 'Charizard',
+      number: '004/102',
+      edition: null,
+      hp: 330,
+      stage: 'stage2',
+      evolveFrom: 'Charmeleon',
+      illustrator: 'PLANETA Mochizuki',
+    },
+  },
+  {
     label: 'card total still parsed (no regression)',
     lines: [
       line('Pikachu ex', 0.12, 0.05, 0.36, 0.045),
@@ -285,6 +314,37 @@ const fixtures = [
       line('G SVI EN 057/198', 0.05, 0.955, 0.25, 0.014),
     ],
     expect: { name: 'Pikachu ex', number: '057/198', edition: 'SV1' },
+  },
+  {
+    label: 'OCR-corrupted stage labels never become card name (gásico/ásico/asico)',
+    lines: [
+      line('gásico', 0.06, 0.03, 0.1, 0.018),
+      line('ÁSICO', 0.06, 0.05, 0.1, 0.018),
+      line('asico', 0.06, 0.07, 0.1, 0.018),
+      line('báslco', 0.06, 0.09, 0.1, 0.018),
+      line('BÁS1CO', 0.06, 0.11, 0.1, 0.018),
+      line('I ÁSICO', 0.06, 0.13, 0.12, 0.018),
+    ],
+    expect: { name: null, number: null, edition: null, stage: 'basic' },
+  },
+  {
+    label: 'OCR-corrupted stage prefix stripped from title ("gásico Pikachu")',
+    lines: [
+      line('gásico Pikachu', 0.1, 0.04, 0.4, 0.04),
+      line('HP 70', 0.7, 0.04, 0.18, 0.03),
+      line('I MEP EN 098', 0.05, 0.955, 0.2, 0.014),
+    ],
+    expect: { name: 'Pikachu', number: '098', edition: 'MEP' },
+  },
+  {
+    label: 'OCR-corrupted Estágio/Stage labels rejected and parsed as stage',
+    lines: [
+      line('Stagio 2', 0.06, 0.03, 0.12, 0.018),
+      line('Charizard', 0.12, 0.05, 0.4, 0.045),
+      line('PS 330', 0.7, 0.045, 0.18, 0.03),
+      line('4/102', 0.8, 0.94, 0.1, 0.014),
+    ],
+    expect: { name: 'Charizard', number: '004/102', edition: null, stage: 'stage2' },
   },
 ];
 
@@ -306,6 +366,20 @@ for (const fixture of fixtures) {
   if (parsed.name !== fixture.expect.name) problems.push(`name=${parsed.name}`);
   if (parsed.number !== fixture.expect.number) problems.push(`number=${parsed.number}`);
   if (parsed.edition !== fixture.expect.edition) problems.push(`edition=${parsed.edition}`);
+  // Structured fields (hp/stage/evolveFrom/illustrator) are optional in each fixture's
+  // `expect`; only checked when present, so older fixtures don't need updating.
+  for (const field of ['hp', 'stage', 'evolveFrom', 'illustrator']) {
+    if (!(field in fixture.expect)) continue;
+    if (parsed[field] !== fixture.expect[field]) problems.push(`${field}=${parsed[field]}`);
+  }
+  // The scan-engine candidate must carry hp/stage/evolveFrom through to the caller too
+  // (used to cross-check a TCGdex match without any extra request).
+  if (candidate) {
+    for (const field of ['hp', 'stage', 'evolveFrom']) {
+      if (!(field in fixture.expect)) continue;
+      if (candidate[field] !== fixture.expect[field]) problems.push(`candidate.${field}=${candidate[field]}`);
+    }
+  }
 
   if (problems.length > 0) {
     failures += 1;
