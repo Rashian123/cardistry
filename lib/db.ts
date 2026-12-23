@@ -206,6 +206,26 @@ export async function deleteCard(id: string): Promise<void> {
   await db!.runAsync('DELETE FROM cards WHERE id = ?', [id]);
 }
 
+/**
+ * Reverses a single `addToCollection` call: decrements `quantity` when more than one
+ * copy is stored, or deletes the card row (and its price history) when it was the last copy.
+ */
+export async function undoAddToCollection(id: string): Promise<'decremented' | 'deleted' | 'missing'> {
+  await initDB();
+  const row = await db!.getFirstAsync<{ quantity: number | null }>('SELECT quantity FROM cards WHERE id = ?', [id]);
+  if (!row) return 'missing';
+
+  const currentQty = row.quantity ?? 1;
+  if (currentQty > 1) {
+    await db!.runAsync('UPDATE cards SET quantity = ? WHERE id = ?', [currentQty - 1, id]);
+    return 'decremented';
+  }
+
+  await db!.runAsync('DELETE FROM price_history WHERE cardId = ?', [id]);
+  await db!.runAsync('DELETE FROM cards WHERE id = ?', [id]);
+  return 'deleted';
+}
+
 export async function searchCards(query: string): Promise<Card[]> {
   await initDB();
 

@@ -2,7 +2,7 @@
 // The card is saved immediately (validated by TCGdex) and the MYP Cards price request
 // runs later in the rate-limited queue; when it finishes we persist the price and notify
 // the screens currently listening (scan popup, collection list, manual screen).
-import { recordPriceHistory, updateCard, type Card } from './db';
+import { getCard, recordPriceHistory, updateCard, type Card } from './db';
 import { fetchPrice, type PriceData, type PriceResult } from './prices';
 
 export type PriceUpdate = {
@@ -33,6 +33,9 @@ function emit(update: PriceUpdate): void {
 
 /** Applies a successful MYP price result to a card row and appends price history. */
 export async function persistPriceResult(cardId: string, data: PriceData): Promise<void> {
+  const existing = await getCard(cardId);
+  if (!existing) return;
+
   const card = data.card;
   const updates: Partial<Card> = {};
 

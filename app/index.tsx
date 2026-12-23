@@ -17,7 +17,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { normalizeEditionCode, parseCardNumber } from '@/lib/card-number';
-import { addToCollection, getSetting, recordPriceHistory, setSetting } from '@/lib/db';
+import { addToCollection, getSetting, recordPriceHistory, setSetting, undoAddToCollection } from '@/lib/db';
 import { parseCardLines } from '@/lib/ocr';
 import { enqueuePriceUpdate, subscribePriceUpdates } from '@/lib/price-updates';
 import { fetchPrice, MYP_CARDS_URL, type PriceData } from '@/lib/prices';
@@ -107,6 +107,7 @@ export default function ScanScreen() {
   const scanHintRef = useRef<string | null>(null);
   const [lastAdded, setLastAdded] = useState<LastAdded | null>(null);
   const popAnim = useRef(new Animated.Value(0)).current;
+  const cancelingRef = useRef(false);
 
   // Load persisted auto-scan setting (default: enabled).
   useEffect(() => {
@@ -199,6 +200,22 @@ export default function ScanScreen() {
       if (finished) setLastAdded(null);
     });
   }, [popAnim]);
+
+  const handleCancelAdded = useCallback(async () => {
+    if (!lastAdded || cancelingRef.current) return;
+    cancelingRef.current = true;
+    const target = lastAdded;
+    try {
+      await undoAddToCollection(target.cardId);
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      setMessage(`Adição cancelada: ${target.name}`);
+      dismissPopup();
+    } catch {
+      setMessage('Não foi possível cancelar a adição desta carta.');
+    } finally {
+      cancelingRef.current = false;
+    }
+  }, [lastAdded, dismissPopup]);
 
   useFocusEffect(
     useCallback(() => {
@@ -760,34 +777,45 @@ export default function ScanScreen() {
             },
           ]}
         >
-          <TouchableOpacity activeOpacity={0.92} style={styles.popup} onPress={dismissPopup}>
-            {lastAdded.image ? (
-              <Image source={{ uri: lastAdded.image }} style={styles.popupImage} resizeMode="contain" />
-            ) : (
-              <View style={styles.popupPlaceholder}>
-                <Text style={styles.popupPlaceholderText}>✓</Text>
-              </View>
-            )}
-            <View style={styles.popupInfo}>
-              <Text style={styles.popupBadge}>✓ CARTA ADICIONADA</Text>
-              <Text style={styles.popupName} numberOfLines={1}>
-                {lastAdded.name}
-              </Text>
-              <Text style={styles.popupMeta}>
-                {lastAdded.number} •{' '}
-                {lastAdded.price == null && lastAdded.note === 'Buscando preço no MYP Cards...'
-                  ? 'buscando preço…'
-                  : formatBRL(lastAdded.price)}
-              </Text>
-              {lastAdded.note ? <Text style={styles.popupNote}>{lastAdded.note}</Text> : null}
-              <Text style={styles.popupAttribution}>
-                Preços por{' '}
-                <Text style={styles.popupLink} onPress={() => Linking.openURL(MYP_CARDS_URL)}>
-                  MYP Cards
+          <View style={styles.popup}>
+            <TouchableOpacity activeOpacity={0.92} style={styles.popupContent} onPress={dismissPopup}>
+              {lastAdded.image ? (
+                <Image source={{ uri: lastAdded.image }} style={styles.popupImage} resizeMode="contain" />
+              ) : (
+                <View style={styles.popupPlaceholder}>
+                  <Text style={styles.popupPlaceholderText}>✓</Text>
+                </View>
+              )}
+              <View style={styles.popupInfo}>
+                <Text style={styles.popupBadge}>✓ CARTA ADICIONADA</Text>
+                <Text style={styles.popupName} numberOfLines={1}>
+                  {lastAdded.name}
                 </Text>
-              </Text>
-            </View>
-          </TouchableOpacity>
+                <Text style={styles.popupMeta}>
+                  {lastAdded.number} •{' '}
+                  {lastAdded.price == null && lastAdded.note === 'Buscando preço no MYP Cards...'
+                    ? 'buscando preço…'
+                    : formatBRL(lastAdded.price)}
+                </Text>
+                {lastAdded.note ? <Text style={styles.popupNote}>{lastAdded.note}</Text> : null}
+                <Text style={styles.popupAttribution}>
+                  Preços por{' '}
+                  <Text style={styles.popupLink} onPress={() => Linking.openURL(MYP_CARDS_URL)}>
+                    MYP Cards
+                  </Text>
+                </Text>
+              </View>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.popupCloseButton}
+              onPress={handleCancelAdded}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessibilityRole="button"
+              accessibilityLabel="Cancelar adição da carta"
+            >
+              <Text style={styles.popupCloseText}>×</Text>
+            </TouchableOpacity>
+          </View>
         </Animated.View>
       )}
     </View>
@@ -930,9 +958,7 @@ const styles = StyleSheet.create({
     elevation: 20,
   },
   popup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
+    position: 'relative',
     backgroundColor: '#fff',
     borderRadius: 16,
     padding: 12,
@@ -942,6 +968,29 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.28,
     shadowRadius: 12,
     shadowOffset: { width: 0, height: 5 },
+  },
+  popupContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  popupCloseButton: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: '#f1f3f5',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  popupCloseText: {
+    color: '#495057',
+    fontSize: 18,
+    fontWeight: '700',
+    lineHeight: 20,
+    marginTop: -1,
   },
   popupImage: { width: 52, height: 72, borderRadius: 6, backgroundColor: '#f1f3f5' },
   popupPlaceholder: {
@@ -953,7 +1002,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   popupPlaceholderText: { fontSize: 26, color: '#1b7a3d', fontWeight: '800' },
-  popupInfo: { flex: 1 },
+  popupInfo: { flex: 1, paddingRight: 26 },
   popupBadge: { fontSize: 10, fontWeight: '800', color: '#1b7a3d', letterSpacing: 0.7 },
   popupName: { fontSize: 16, fontWeight: '800', color: '#212529', marginTop: 2 },
   popupMeta: { fontSize: 13, fontWeight: '700', color: '#E63946', marginTop: 2 },
