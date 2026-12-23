@@ -228,19 +228,20 @@ export async function fetchPrice(
   const hasTotal = normalized.display.includes('/') && !normalized.display.endsWith('/∞');
   let codeLookupAttempted = false;
 
-  // With an edition/set code, try the exact card_code. This is the only way to reach
-  // cards like MEP Zapdos 098 whose MYP name is "Zapdos (30th Celebration)".
+  // With an edition/set code, try the exact canonical card_code. This is the only way to
+  // reach cards like MEP Zapdos 098 whose MYP name is "Zapdos (30th Celebration)".
+  // Only the single canonical code is tried: MYP 404s cost a full queue slot, and
+  // extra padding variants were wasting 10s+ per wrong guess.
   const tryCodeLookup = async (): Promise<PriceResult | null> => {
     if (!editionCode || codeLookupAttempted) return null;
     codeLookupAttempted = true;
-    for (const code of cardCodeCandidates(editionCode, number)) {
-      try {
-        const { card, stale } = await getCardByCode(code, priority);
-        if (card) return { status: 'ok', data: toPriceData(card, stale) };
-      } catch {
-        // Network/Cloudflare error: let the name lookup below try (it may have stale cache).
-        break;
-      }
+    const code = cardCodeCandidates(editionCode, number)[0];
+    if (!code) return null;
+    try {
+      const { card, stale } = await getCardByCode(code, priority);
+      if (card) return { status: 'ok', data: toPriceData(card, stale) };
+    } catch {
+      // Network/Cloudflare error: let the name lookup below try (it may have stale cache).
     }
     return null;
   };
@@ -272,21 +273,23 @@ export async function fetchPrice(
     try {
       const { cards, stale } = await getCardsByName(name, priority);
       const exactName = normalizeKey(name);
-      const matchesByNumber = (allowBaseNumber: boolean) =>
-        cards.filter((c) => {
-          const codeNumber = numberFromCardCode(c.card_code);
-          if (!codeNumber) return false;
-          if (codeNumber.canonical === normalized.canonical) return true;
-          if (!allowBaseNumber || !editionCode) return false;
-          // OCR can misread the set total (e.g. 081/103 -> 081/1030). With a known
-          // edition, match on the collector number prefix and MYP edition code.
-          const sameBase =
-            codeNumber.canonical.split('/')[0] === normalized.canonical.split('/')[0];
-          const sameEdition = normalizeKey(c.edition_code || '') === normalizeKey(editionCode);
-          return sameBase && sameEdition;
+      const canonicalOf = (c: MypCard): string | null => numberFromCardCode(c.card_code)?.canonical ?? null;
+      let matches = cards.filter((c) => canonicalOf(c) === normalized.canonical);
+      if (matches.length === 0 && hasTotal) {
+        // OCR can misread the set total (e.g. 081/103 -> 081/1030, 034/103 -> 034/1030).
+        // Match on the collector number prefix: with a known edition require the same
+        // edition; without one only accept an unambiguous base-number match.
+        const base = normalized.canonical.split('/')[0];
+        const baseMatches = cards.filter((c) => {
+          const canonical = canonicalOf(c);
+          if (!canonical || canonical.split('/')[0] !== base) return false;
+          if (!editionCode) return true;
+          return normalizeKey(c.edition_code || '') === normalizeKey(editionCode);
         });
-      let matches = matchesByNumber(false);
-      if (matches.length === 0) matches = matchesByNumber(true);
+        if (editionCode || baseMatches.length === 1) {
+          matches = baseMatches;
+        }
+      }
       const card =
         matches.find(
           (c) => normalizeKey(c.name_pt || '') === exactName || normalizeKey(c.name_en || '') === exactName

@@ -136,7 +136,11 @@ function normalizeStageOcrToken(token: string): string {
 function fuzzyStageWord(rawWord: string): CardStage {
   const w = normalizeStageOcrToken(rawWord);
   if (!w) return null;
-  if (w.length >= 4 && w.length <= 7 && (w === 'basico' || w === 'asico' || levenshtein(w, 'basico') <= 1)) {
+  if (
+    w.length >= 4 &&
+    w.length <= 7 &&
+    (w === 'basico' || w === 'asico' || w === 'sico' || levenshtein(w, 'basico') <= 1)
+  ) {
     return 'basic';
   }
   if (w.length >= 4 && w.length <= 6 && (w === 'basic' || levenshtein(w, 'basic') <= 1)) {
@@ -230,6 +234,7 @@ const LABEL_KEYS = new Set([
   'ilustrador',
   'treinador',
   'trainer',
+  'apoiador',
   'supporter',
   'item',
   'stadium',
@@ -254,9 +259,54 @@ const LABEL_KEYS = new Set([
 const REJECT_PREFIX_RE =
   /^(?:evolui de|evolves from|habilidade|ability|ataque|attack|pokemon power|poke body|poke power|ilust|illus|illust|regulamento|regulation|fraqueza|weakness|resistencia|resistance|recuo|retreat|regras|rules|efeito|effect|descricao|description)\b/;
 
-// "BÁSICO Charizard" / "ÁSICO Swablu" / "gásico Pikachu" / "Basic: Charizard" -> "Charizard"
-const STAGE_PREFIX_RE =
-  /^(?:[bgpdrh86]?[áa]s[i1l]c[o0]?|bas[i1l]c|est[áa][gq][i1l][o0]\s*[12]?|s?tage\s*[12]?)(?:\s*[:\-–—]\s*|\s+)/i;
+function stageFromTokenWindow(tokens: string[]): CardStage {
+  const keys = tokens.map((t) => labelKey(t)).filter(Boolean);
+  if (keys.length === 0) return null;
+  const direct = stageFromLabelKey(keys.join(' '));
+  if (direct) return direct;
+  // OCR sometimes splits the stage word into two short tokens ("BÁSI CO", "BÁ SICO").
+  if (keys.length >= 2) {
+    const joined = keys.join('');
+    if (joined.length >= 4 && joined.length <= 12) {
+      const glued = stageFromLabelKey(joined);
+      if (glued) return glued;
+    }
+  }
+  return null;
+}
+
+/**
+ * Splits a leading evolution-stage label off a line ("BÁSICO Charizard", "gásico Pikachu",
+ * "I ÁSICO Swablu", "BÁSI CO Swablu", "Estágio 2 Charizard") using the same fuzzy
+ * recognition as `stageFromLabelKey`, so OCR-corrupted variants can't leak into the title.
+ */
+export function splitStagePrefix(raw: string): { stage: CardStage; rest: string } {
+  const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!text) return { stage: null, rest: '' };
+  const tokens = text.split(' ');
+  const maxWindow = Math.min(3, tokens.length);
+  for (let size = maxWindow; size >= 1; size -= 1) {
+    const window = tokens.slice(0, size);
+    const stage = stageFromTokenWindow(window);
+    if (!stage) continue;
+    const rest = tokens.slice(size).join(' ').replace(/^[:\-–—]\s*/, '').trim();
+    return { stage, rest };
+  }
+  // Stage word glued directly to the title with no space ("DÁSICOCetoddle", "BÁSICOSableye").
+  const first = tokens[0];
+  if (first.length >= 5) {
+    for (let cut = Math.min(8, first.length - 2); cut >= 4; cut -= 1) {
+      const head = first.slice(0, cut);
+      const tail = first.slice(cut);
+      if (!UPPER_START_RE.test(tail)) continue;
+      const stage = stageFromLabelKey(labelKey(head));
+      if (!stage) continue;
+      const rest = [tail, ...tokens.slice(1)].join(' ').replace(/^[:\-–—]\s*/, '').trim();
+      return { stage, rest };
+    }
+  }
+  return { stage: null, rest: text };
+}
 
 const ALLOWED_NAME_RE = /^[A-Za-zÀ-ÖØ-öø-ÿ0-9♀♂'’.\-:& ]+$/;
 
@@ -273,13 +323,14 @@ const SUFFIX_TOKEN_RE = /^(?:ex|gx|v|vmax|vstar|v-union|break|lv\.?x|δ|radiant|
 function cleanCandidateText(raw: string): string {
   let t = raw.replace(/\s+/g, ' ').trim();
   t = t.replace(/^[•·\-–—*★✦◆◇>»]+/, '').trim();
-  t = t.replace(STAGE_PREFIX_RE, '').trim();
+  t = splitStagePrefix(t).rest.trim();
   // Remove HP values that OCR merged into the title line ("Charizard 330 HP", "HP 330 Charizard")
   t = t.replace(/\s+\d{2,3}\s*(?:HP|PS)\b.*$/i, '').trim();
   t = t.replace(/\s+(?:HP|PS)\s*\d{2,3}\b.*$/i, '').trim();
   t = t.replace(/^(?:\d{2,3}\s*)?(?:HP|PS)\s*\d{2,3}\s+/i, '').trim();
   t = t.replace(/^\d{2,3}\s*(?:HP|PS)\s+/i, '').trim();
   t = t.replace(/^[•·\-–—*★✦◆◇>»]+/, '').trim();
+  t = splitStagePrefix(t).rest.trim();
 
   const attached = t.match(ATTACHED_SUFFIX_RE);
   if (attached && !/\s$/.test(attached[1])) {
@@ -337,6 +388,12 @@ const PREFIXED_NUMBER_RE =
 const NUMERIC_NUMBER_RE = /(?:^|[^A-Za-z0-9])(\d{1,3})\s*\/\s*(\d{1,4})(?![A-Za-z0-9])/;
 const RELAXED_NUMBER_RE = /[0-9OoIl|]{1,3}\s*\/\s*[0-9OoIl|]{1,4}/;
 const SLASHLESS_RE = /^([A-Za-z]{1,4})?\s*-?\s*(\d{1,4})$/;
+// Card text lines that carry numbers which are never a collector number (HP, weakness /
+// resistance values, attack damage, illustrator/legal lines).
+const NUMBER_NOISE_LINE_RE =
+  /\b(?:fraqueza|weakness|resist[eê]ncia|resistance|recuo|retreat|ataque|attack|dano|damage|ilus\.?|illus\.?|ilustrador|illustrator|hp|ps|pok[eé]mon|nintendo|creatures|game\s*freak|regras|rules|efeito|effect)\b/i;
+// Rows whose right-hand number is a battle value (damage / weakness / resistance).
+const ATTACK_ROW_WORDS_RE = /\b(?:fraqueza|weakness|resist[eê]ncia|resistance|recuo|retreat|dano|damage)\b/i;
 
 // Metadata printed at the bottom-left in modern cards: "MEP EN 079", "SVI EN 001/198",
 // "SVP PT 157". ML Kit often returns this tiny text lowercased, glued together
@@ -604,7 +661,20 @@ function extractNumber(lines: BoxLine[], medianH: number, hasGeometry: boolean):
             ''
           );
           if (rest.length <= 2) score += 8;
-          else if (rest.length > 10) score -= 8;
+          else if (rest.length > 10) score -= 14;
+
+          // Bottom-left metadata carrying a real edition code ("DRI 064/182",
+          // "J DLRn o82 /103"): a strong signal that this is the collector number.
+          if (cy >= 0.62 && line.x <= 0.6) {
+            const tokens = line.text.match(/[A-Za-z0-9-]{2,8}/g) ?? [];
+            const hasEdition = tokens.some((tok) => {
+              if (!/^[A-Z0-9-]+$/.test(tok)) return false;
+              const code = resolveOcrEdition(tok);
+              return Boolean(code && isKnownEditionCode(code));
+            });
+            if (hasEdition) score += 14;
+            if (line.text.trim().length <= 24) score += 6;
+          }
 
           const tail = line.text
             .slice(match.index + match[0].length)
@@ -634,23 +704,56 @@ function extractNumber(lines: BoxLine[], medianH: number, hasGeometry: boolean):
     const metadataLine = cy >= 0.78 && line.x <= 0.55 && looksLikeMetadataLine(trimmedLine);
 
     // OCR confusion fallback in the lower part of the card ("OO4/1O2" -> "004/102").
-    // Also applies to modern bottom-left metadata ("o6o/103" -> "060/103").
+    // Also applies to modern bottom-left metadata ("o6o/103" -> "060/103") and glued
+    // metadata where OCR drops the space between set code and number ("DNG085/159").
+    const gluedMetadata =
+      metadataLine || (cy >= 0.7 && line.x <= 0.55 && trimmedLine.length <= 24 && trimmedLine.includes('/'));
     if (cy >= 0.62 && (line.x >= 0.4 || metadataLine)) {
       for (const match of findMatches(line.text, RELAXED_NUMBER_RE)) {
         const token = match[0];
-        if (!/[OoIl|]/.test(token)) continue;
+        const hasConfusion = /[OoIl|]/.test(token);
+        if (!hasConfusion && !gluedMetadata) continue;
+        // Never accept a partial match glued to extra digits ("1234/56" -> "234/56").
+        const before = line.text[match.index - 1] ?? '';
+        const after = line.text[match.index + match[0].length] ?? '';
+        if (/\d/.test(before) || /\d/.test(after)) continue;
         const fixed = token.replace(/[Oo]/g, '0').replace(/[Il|]/g, '1');
         const parsed = parseCardNumber(fixed);
         if (!parsed) continue;
-        let score = 18;
+        let score = gluedMetadata ? 28 : 18;
         if (line.x >= 0.55) score += 8;
         if (cy >= 0.78) score += 8;
+        if (gluedMetadata && cy >= 0.88) score += 6;
         candidates.push({ value: parsed.display, score, order: line.index });
       }
     }
 
-    // Slashless promo numbers ("120", "SWSH020", "SV027") at the bottom-right.
-    const addSlashless = (token: string, baseScore: number) => {
+    // Slashless promo numbers ("SWSH020", "SV027") at the bottom-right.
+    const hasAttackSibling = (target: BoxLine): boolean => {
+      const targetCy = target.y + target.h / 2;
+      return lines.some((other) => {
+        if (other.index === target.index || !other.boxed) return false;
+        const otherCy = other.y + other.h / 2;
+        const rowH = Math.max(other.h, target.h);
+        if (Math.abs(otherCy - targetCy) > rowH * 0.9) return false;
+        // Text on the same row to the left (attack name + damage, weakness + value).
+        if (other.x + other.w > target.x + Math.max(target.w * 0.6, 0.04)) return false;
+        const text = other.text.trim();
+        if (!/[A-Za-zÀ-ÿ]{3,}/.test(text)) return false;
+        if (ATTACK_ROW_WORDS_RE.test(text)) return true;
+        if (/^(?:ilus\.?|illus\.?|ilustrador|illustrator)\b/i.test(text)) return false;
+        if (text.length > 28 || text.split(/\s+/).length > 4) return false;
+        const tokens = text.match(/[A-Za-z0-9-]+/g) ?? [];
+        const hasEdition = tokens.some((tok) => {
+          if (!/^[A-Z0-9-]+$/.test(tok)) return false;
+          const code = resolveOcrEdition(tok);
+          return Boolean(code && isKnownEditionCode(code));
+        });
+        return !hasEdition;
+      });
+    };
+
+    const addSlashless = (target: BoxLine, token: string, baseScore: number) => {
       const match = token.match(SLASHLESS_RE);
       if (!match) return;
       const prefix = match[1] || '';
@@ -658,13 +761,19 @@ function extractNumber(lines: BoxLine[], medianH: number, hasGeometry: boolean):
       if (prefix) {
         // Promo prefixes are 2-4 letters (SWSH020, SV027, XY01): "x2" is not a number.
         if (prefix.length < 2) return;
-      } else if (!/^\d{3}$/.test(digits)) {
+      } else {
         // Slashless numbers without prefix are 3-digit promos (e.g. MEP 098 at
         // bottom-left, handled below). Bare 1-2 digit numbers are attack damage/HP
         // ("20" beside "Bicada") and must never become a collector number.
-        return;
+        if (!/^\d{3}$/.test(digits)) return;
+        if (/^(?:19|20)\d{2}$/.test(digits)) return;
+        // Attack damage is 3 digits too ("Martelada 170") but sits on the attack row,
+        // not in the bottom corner. Only trust bare 3-digit numbers at the very bottom
+        // and without an attack-name sibling on the same row.
+        if (cy < 0.78) return;
+        if (NUMBER_NOISE_LINE_RE.test(target.text)) return;
+        if (hasAttackSibling(target)) return;
       }
-      if (!prefix && /^(?:19|20)\d{2}$/.test(digits)) return;
       const display = parseOcrNumber(token);
       if (!display) return;
       let score = baseScore;
@@ -674,7 +783,7 @@ function extractNumber(lines: BoxLine[], medianH: number, hasGeometry: boolean):
     };
 
     if (cy >= 0.7 && line.x >= 0.55) {
-      addSlashless(trimmedLine, 22);
+      addSlashless(line, trimmedLine, 22);
     }
 
     // Modern cards (Scarlet & Violet / Mega Evolution) print the collector number at the
@@ -694,15 +803,28 @@ function extractNumber(lines: BoxLine[], medianH: number, hasGeometry: boolean):
       for (const match of findMatches(trimmedLine, EDITION_LANG_NUMBER_RE)) addMetaNumber(match);
       for (const match of findMatches(trimmedLine, EDITION_GLUED_RE)) addMetaNumber(match);
 
-      if (line.x <= 0.55 && trimmedLine.length <= 18) {
+      if (line.x <= 0.55 && trimmedLine.length <= 18 && !NUMBER_NOISE_LINE_RE.test(trimmedLine)) {
         const trailingDigits = trimmedLine.match(/(?:^|\s)([0-9OoIl|]{2,4})$/);
         if (trailingDigits) {
-          const display = parseOcrNumber(trailingDigits[1]);
-          if (display) {
-            let score = 18;
-            if (cy >= 0.88) score += 8;
-            if (line.x <= 0.35) score += 4;
-            candidates.push({ value: display, score, order: line.index });
+          const token = trailingDigits[1];
+          const letters = trimmedLine.replace(/[^A-Za-zÀ-ÿ]/g, '');
+          // Standalone 3-digit promo number ("079") or a line carrying a real edition code
+          // ("DLR 043"); otherwise a 2-3 digit tail is a value like "Resistência -30".
+          const noiseOnly = letters.replace(/[OoIl|]/g, '').length <= 1;
+          const isPromoDigits = /^[0-9OoIl|]{3}$/.test(token) && noiseOnly;
+          const hasEditionToken = (trimmedLine.match(/[A-Za-z0-9-]{2,8}/g) ?? []).some((tok) => {
+            if (!/^[A-Z0-9-]+$/.test(tok)) return false;
+            const code = resolveOcrEdition(tok);
+            return Boolean(code && isKnownEditionCode(code));
+          });
+          if (isPromoDigits || hasEditionToken) {
+            const display = parseOcrNumber(token);
+            if (display) {
+              let score = 18;
+              if (cy >= 0.88) score += 8;
+              if (line.x <= 0.35) score += 4;
+              candidates.push({ value: display, score, order: line.index });
+            }
           }
         }
       }
@@ -735,11 +857,17 @@ function extractNumber(lines: BoxLine[], medianH: number, hasGeometry: boolean):
 }
 
 const HP_RE = /\b(\d{2,3})\s*(?:HP|PS)\b|\b(?:HP|PS)\s*[:.]?\s*(\d{2,3})\b/i;
+// Loose HP printed in the top-right when OCR drops the "HP"/"PS" letters ("„80", "50*", "120").
+const LOOSE_HP_RE = /^[^A-Za-zÀ-ÖØ-öø-ÿ\d]*(\d{2,3})[^A-Za-zÀ-ÖØ-öø-ÿ\d]*$/;
 const EVOLVE_FROM_RE = /^(?:evolui de|evolves from)\s*[:\-–—]?\s*(.+)$/i;
 const ILLUSTRATOR_RE = /^(?:ilus\.?|illus\.?|illustrator|ilustrador)\s*[:.]?\s*(.+)$/i;
 
-/** Reads the printed HP/PS value (e.g. "120 HP", "HP 330"). First match wins (HP is printed once). */
-function extractHp(lines: BoxLine[]): number | null {
+/**
+ * Reads the printed HP/PS value (e.g. "120 HP", "HP 330"). First match with an explicit
+ * HP/PS label wins; otherwise accepts a loose 2-3 digit multiple of 10 in the top-right
+ * band (card-relative coordinates) where HP is always printed.
+ */
+function extractHp(lines: BoxLine[], metaLines: BoxLine[] = [], hasGeometry = false): number | null {
   for (const line of lines) {
     const match = line.text.match(HP_RE);
     if (!match) continue;
@@ -747,12 +875,25 @@ function extractHp(lines: BoxLine[]): number | null {
     const value = parseInt(digits, 10);
     if (Number.isFinite(value) && value >= 10 && value <= 400) return value;
   }
+  if (!hasGeometry) return null;
+  for (const line of metaLines) {
+    if (!line.boxed) continue;
+    const cy = line.y + line.h / 2;
+    const cx = line.x + line.w / 2;
+    if (cy > 0.22 || cx < 0.55) continue;
+    const match = line.text.trim().match(LOOSE_HP_RE);
+    if (!match) continue;
+    const value = parseInt(match[1], 10);
+    if (Number.isFinite(value) && value >= 20 && value <= 400 && value % 10 === 0) return value;
+  }
   return null;
 }
 
-/** Reads the evolution stage label ("BÁSICO", "Estágio 2", "Stage 1"). */
+/** Reads the evolution stage label ("BÁSICO", "Estágio 2", "Stage 1", "I ÁSICO Sableye"). */
 function extractStage(lines: BoxLine[]): CardStage {
   for (const line of lines) {
+    const fromPrefix = splitStagePrefix(line.text).stage;
+    if (fromPrefix) return fromPrefix;
     const stage = stageFromLabelKey(labelKey(line.text));
     if (stage) return stage;
   }
@@ -913,7 +1054,8 @@ export function parseCardLines(input: OcrLine[]): RecognizedCard {
       const posAbs = 14 * clamp(1 - line.y / 0.55, 0, 1);
       const ratio = line.h > 0 ? line.h / medianH : 1;
       const sizeScore = 24 * clamp((ratio - 0.9) / 1.5, 0, 1);
-      const widthScore = 14 * clamp(line.w / maxW, 0, 1);
+      // Long lines are only a weak signal (merged "BÁSICO Nome" / rule lines are long too).
+      const widthScore = 5 * clamp(line.w / maxW, 0, 1);
 
       score = posRel + posAbs + sizeScore + widthScore;
 
@@ -925,16 +1067,30 @@ export function parseCardLines(input: OcrLine[]): RecognizedCard {
 
       if (!hasLower && valid.length > 3 && ratio < 1.35) score -= 8;
 
-      // A small stage label directly above the title is a strong signal this line is the title.
-      const hasStageAbove = boxedLines.some(
-        (s) =>
-          s.index !== line.index &&
+      // A stage label above the title, on the same row to its left (modern PT-BR cards
+      // print the "BÁSICO" pill beside the title), or merged into the same line is a
+      // strong signal this line is the title.
+      const mergedStage = splitStagePrefix(line.text).stage;
+      const hasStagePill = boxedLines.some((s) => {
+        if (s.index === line.index) return false;
+        const parsedStage = splitStagePrefix(s.text);
+        const isStageLine =
+          (parsedStage.stage !== null && parsedStage.rest === '') || stageFromLabelKey(labelKey(s.text)) !== null;
+        if (!isStageLine) return false;
+        const sCy = s.y + s.h / 2;
+        const lineCy = line.y + line.h / 2;
+        const rowH = Math.max(s.h, line.h);
+        const sameRowLeft =
+          Math.abs(sCy - lineCy) <= rowH * 1.15 &&
+          s.x < line.x &&
+          line.x - (s.x + s.w) <= Math.max(line.w * 0.6, 0.18);
+        const above =
           s.y < line.y &&
           line.y - (s.y + s.h) <= Math.max(line.h * 2.2, 0.06) &&
-          Math.abs(s.x - line.x) <= Math.max(line.w * 0.5, 0.12) &&
-          stageFromLabelKey(labelKey(s.text)) !== null
-      );
-      if (hasStageAbove) score += 8;
+          Math.abs(s.x - line.x) <= Math.max(line.w * 0.5, 0.12);
+        return sameRowLeft || above;
+      });
+      if (mergedStage || hasStagePill) score += 8;
     } else {
       score = Math.max(8, 52 - line.index * 7);
       if (titleCase) score += 8;
@@ -971,7 +1127,7 @@ export function parseCardLines(input: OcrLine[]): RecognizedCard {
 
   // Structured fields: pure local extraction, zero added latency. Used later to cross-check
   // a TCGdex catalog match (hp/stage/evolveFrom) before trusting it blindly.
-  const hp = extractHp(rawLines);
+  const hp = extractHp(rawLines, metaLines, hasGeometry);
   const stage = extractStage(rawLines);
   const evolveFrom = extractEvolveFrom(rawLines);
   const illustrator = extractIllustrator(rawLines);

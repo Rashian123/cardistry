@@ -7,10 +7,12 @@
 //   GET /v2/en/cards?name=eq:{name}    -> fallback search by exact English name
 // Portuguese data is incomplete (pt has 126 sets, pt-br only 11), so existence checks
 // always use `en`; localized names/images still come from MYP Cards.
-import { normalizeKey, parseCardNumber } from './card-number';
+import { normalizeEditionCode, normalizeKey, parseCardNumber } from './card-number';
 import { getCacheEntry, setCacheEntry } from './db';
 import {
   canonicalNumberKey,
+  cardMatchesSetTotal,
+  cardNameMatches,
   firstMatch,
   localIdCanonical,
   scoreCardMatch,
@@ -28,13 +30,21 @@ export const TCGDEX_URL = 'https://tcgdex.dev';
 export const TCGDEX_BASE = 'https://api.tcgdex.net/v2';
 
 export type TcgdexCheck =
-  | { status: 'found'; card: TcgdexCard; cached: boolean; confidence: number; mismatches: string[] }
+  | {
+      status: 'found';
+      card: TcgdexCard;
+      cached: boolean;
+      confidence: number;
+      mismatches: string[];
+      /** Corrected collector number when the OCR misread a digit (e.g. Pawmo 036 -> 038). */
+      correctedNumber?: string;
+    }
   | { status: 'not_found'; message: string; cached: boolean }
   | { status: 'unknown'; reason: string };
 
 /** Internal result of a lookup/cache read, before the OCR-hints confidence score is attached. */
 type RawTcgdexCheck =
-  | { status: 'found'; card: TcgdexCard; cached: boolean }
+  | { status: 'found'; card: TcgdexCard; cached: boolean; correctedNumber?: string }
   | { status: 'not_found'; message: string; cached: boolean }
   | { status: 'unknown'; reason: string };
 
@@ -78,11 +88,17 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
 }
 
+function asCount(value: unknown): number | null {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
 function cardFromSetResponse(data: unknown, fallbackSetId: string): TcgdexCard | null {
   const obj = asRecord(data);
   if (!obj || typeof obj.name !== 'string' || typeof obj.localId !== 'string') return null;
   const set = asRecord(obj.set);
   const setId = typeof set?.id === 'string' ? set.id : fallbackSetId;
+  const cardCount = asRecord(set?.cardCount);
   return {
     id: typeof obj.id === 'string' ? obj.id : `${setId}-${obj.localId}`,
     localId: obj.localId,
@@ -97,6 +113,8 @@ function cardFromSetResponse(data: unknown, fallbackSetId: string): TcgdexCard |
     stage: typeof obj.stage === 'string' ? obj.stage : null,
     evolveFrom: typeof obj.evolveFrom === 'string' ? obj.evolveFrom : null,
     illustrator: typeof obj.illustrator === 'string' ? obj.illustrator : null,
+    setOfficialCount: asCount(cardCount?.official),
+    setTotalCount: asCount(cardCount?.total),
   };
 }
 
@@ -125,10 +143,30 @@ function notFoundMessage(name: string, number: string, edition?: string | null):
   return `Carta não encontrada no catálogo TCGdex: ${name} (${display}${ed ? ` • ${ed}` : ''}). Confira o nome, o número e a edição.`;
 }
 
+function cacheNumberKey(number: string): string {
+  const parsed = parseCardNumber(number);
+  return parsed?.canonical ?? String(number ?? '').trim().toLowerCase();
+}
+
 function cacheKey(name: string, number: string, edition?: string | null): string {
   const ed = String(edition ?? '').trim().toUpperCase();
-  const num = canonicalNumberKey(number) ?? String(number ?? '').trim().toLowerCase();
-  return `tcgdex:check:${ed}|${num}|${normalizeKey(name)}`;
+  return `tcgdex:check:v2:${ed}|${cacheNumberKey(number)}|${normalizeKey(name)}`;
+}
+
+function genericCacheKey(name: string, number: string): string {
+  return `tcgdex:check:v2:|${cacheNumberKey(number)}|${normalizeKey(name)}`;
+}
+
+/** True when a cached found card belongs to the requested edition (or no edition was given). */
+function cardMatchesEdition(card: TcgdexCard, edition?: string | null, number?: string): boolean {
+  const ed = normalizeEditionCode(edition);
+  if (!ed) return true;
+  if (number) {
+    const sets = tcgdexSetCandidates(edition, number);
+    if (card.setId && sets.includes(card.setId)) return true;
+  }
+  if (card.setMypCode && normalizeEditionCode(card.setMypCode) === ed) return true;
+  return false;
 }
 
 async function readCache(key: string): Promise<RawTcgdexCheck | null> {
@@ -158,6 +196,146 @@ async function writeCache(key: string, result: RawTcgdexCheck): Promise<void> {
   await setCacheEntry(key, JSON.stringify(result)).catch(() => {});
 }
 
+type SearchResult =
+  | { ok: true; cards: TcgdexCard[] }
+  | { ok: false; error: string };
+
+async function searchCardsByExactName(lang: 'en' | 'pt', name: string): Promise<SearchResult> {
+  const res = await fetchJson(`/${lang}/cards?name=eq:${encodeURIComponent(name)}`);
+  if (res.kind === 'error') return { ok: false, error: res.reason };
+  if (res.kind === 'not_found' || !Array.isArray(res.data)) return { ok: true, cards: [] };
+  const cards = (res.data as unknown[])
+    .map(cardFromBrief)
+    .filter((card): card is TcgdexCard => Boolean(card));
+  return { ok: true, cards };
+}
+
+/** Substring name search (case-insensitive): used only as a fuzzy fallback for OCR typos. */
+async function searchCardsByNameLike(lang: 'en' | 'pt', pattern: string): Promise<SearchResult> {
+  const res = await fetchJson(`/${lang}/cards?name=like:${encodeURIComponent(pattern)}`);
+  if (res.kind === 'error') return { ok: false, error: res.reason };
+  if (res.kind === 'not_found' || !Array.isArray(res.data)) return { ok: true, cards: [] };
+  const cards = (res.data as unknown[])
+    .map(cardFromBrief)
+    .filter((card): card is TcgdexCard => Boolean(card));
+  return { ok: true, cards };
+}
+
+/** True when two collector numbers differ by a single OCR digit ("36" vs "38"). */
+function numericBaseClose(a: string, b: string): boolean {
+  if (!/^\d+$/.test(a) || !/^\d+$/.test(b)) return false;
+  if (a.length !== b.length || a === b) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) diff += 1;
+    if (diff > 1) return false;
+  }
+  return diff === 1;
+}
+
+function correctedNumberFor(originalNumber: string, localId: string): string | undefined {
+  const parsed = parseCardNumber(originalNumber);
+  if (!parsed) return undefined;
+  const display = parsed.display;
+  if (!display.includes('/') || display.endsWith('/∞')) return undefined;
+  const total = display.split('/')[1];
+  return parseCardNumber(`${localId}/${total}`)?.display;
+}
+
+function nameLikePrefix(raw: string): string | null {
+  const letters = normalizeKey(raw).replace(/[^a-z0-9]/g, '');
+  if (letters.length < 3) return null;
+  return letters.slice(0, Math.min(4, letters.length));
+}
+
+/**
+ * Fuzzy catalog fallback for OCR typos (free TCGdex requests, cached like any lookup):
+ * - name typo ("Smoll v" -> Smoliv, "Darkral" -> Darkrai) via a prefix `like` search;
+ * - one misread number digit with the same name/set ("Pawmo 036/103" -> me06-038).
+ * Only accepts a unique candidate whose set total matches the printed total, and fetches
+ * the full card detail so hp/stage/evolveFrom still cross-check the match.
+ */
+async function lookupFuzzy(
+  name: string,
+  number: string,
+  edition?: string | null
+): Promise<{ card: TcgdexCard; correctedNumber?: string } | null> {
+  const wantNumber = canonicalNumberKey(number);
+  const prefix = nameLikePrefix(name);
+  if (!wantNumber || !prefix) return null;
+  const setIds = tcgdexSetCandidates(edition, number);
+  const wantName = normalizeKey(name);
+
+  const seen = new Set<string>();
+  const candidates: TcgdexCard[] = [];
+  for (const lang of ['en', 'pt'] as const) {
+    const res = await searchCardsByNameLike(lang, prefix);
+    if (!res.ok) continue;
+    for (const card of res.cards) {
+      if (seen.has(card.id) || !card.setId) continue;
+      seen.add(card.id);
+      if (setIds.length > 0 && !setIds.includes(card.setId)) continue;
+      if (!cardNameMatches(name, card.name)) continue;
+      if (!cardMatchesSetTotal(card, number)) continue;
+      const local = localIdCanonical(card.localId);
+      if (!local) continue;
+      if (local !== wantNumber && !numericBaseClose(local, wantNumber)) continue;
+      candidates.push(card);
+    }
+    if (candidates.length > 0) break;
+  }
+  if (candidates.length === 0) return null;
+
+  const inMappedSet =
+    setIds.length > 0 ? candidates.filter((c) => c.setId && setIds.includes(c.setId)) : [];
+  const pool = inMappedSet.length > 0 ? inMappedSet : candidates;
+  const exactNumber = pool.filter((c) => localIdCanonical(c.localId) === wantNumber);
+  const chosenPool = exactNumber.length > 0 ? exactNumber : pool;
+  // Ambiguous matches (same name+number in several sets, or several nearby numbers) are
+  // left for MYP Cards to confirm instead of guessing.
+  if (chosenPool.length !== 1) return null;
+  const brief = chosenPool[0];
+  if (!brief.setId) return null;
+
+  const detailRes = await fetchJson(
+    `/en/sets/${encodeURIComponent(brief.setId)}/${encodeURIComponent(brief.localId)}`
+  );
+  const detail = detailRes.kind === 'ok' ? cardFromSetResponse(detailRes.data, brief.setId) : null;
+  if (!detail || !cardMatchesSetTotal(detail, number) || !cardNameMatches(name, detail.name)) return null;
+  const local = localIdCanonical(detail.localId);
+  if (!local) return null;
+  const correctedNumber = local === wantNumber ? undefined : correctedNumberFor(number, detail.localId);
+  if (local !== wantNumber && !correctedNumber) return null;
+  return {
+    card: { ...detail, setMypCode: detail.setMypCode ?? tcgdexSetMypCode(detail.setId) ?? null },
+    correctedNumber,
+  };
+}
+
+/**
+ * TCGdex `name=eq:` is case-sensitive; OCR titles are often all-caps/lowercase and PT-BR
+ * trainer cards only exist under the `pt` locale. Try the raw name, a per-word capitalized
+ * variant (keeping acronyms like "VMAX") and a title-case variant, in `en` then `pt`.
+ */
+function titleCaseCardName(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/(^|[\s\-'])([a-zà-öø-ÿ])/g, (_m, pre: string, ch: string) => pre + ch.toUpperCase())
+    .replace(/\s+(De|Da|Do|Das|Dos|E|Of|The)\b/g, (_m, word: string) => ` ${word.toLowerCase()}`);
+}
+
+function nameSearchVariants(raw: string): string[] {
+  const clean = raw.trim().replace(/\s+/g, ' ');
+  const out: string[] = [];
+  const add = (value: string) => {
+    if (value && !out.includes(value)) out.push(value);
+  };
+  add(clean);
+  add(clean.replace(/(^|[\s\-'])([a-zà-öø-ÿ])/g, (_m, pre: string, ch: string) => pre + ch.toUpperCase()));
+  add(titleCaseCardName(clean));
+  return out.slice(0, 4);
+}
+
 async function lookup(
   name: string,
   number: string,
@@ -165,12 +343,13 @@ async function lookup(
 ): Promise<RawTcgdexCheck> {
   const setIds = tcgdexSetCandidates(edition, number);
   const localIds = tcgdexLocalIdCandidates(number);
-  let networkError = false;
 
   // 1) Direct set + localId lookup. Every candidate pairing (usually 1-8: a couple of sets
   // times a couple of zero-padding variants) is fired in parallel instead of one-by-one, so
   // trying several guesses costs one round trip, not several in series. The moment one
-  // candidate resolves to a real card the rest are aborted.
+  // candidate resolves to a real card whose set total matches the printed total the rest
+  // are aborted. Cards whose set total disagrees (e.g. "034/1030" or "071/103" on a
+  // 95-card set) are rejected — the localId alone can point to an unrelated card.
   if (setIds.length > 0 && localIds.length > 0) {
     const pairs: Array<{ setId: string; localId: string }> = [];
     for (const setId of setIds) {
@@ -180,75 +359,99 @@ async function lookup(
     const controller = new AbortController();
     const attempts = pairs.map(({ setId, localId }) =>
       fetchJson(`/en/sets/${encodeURIComponent(setId)}/${encodeURIComponent(localId)}`, controller.signal).then(
-        (res) => ({ res, setId })
+        (res) => ({
+          res,
+          setId,
+          card: res.kind === 'ok' ? cardFromSetResponse(res.data, setId) : null,
+        })
       )
     );
 
-    const hit = await firstMatch(attempts, (a) => a.res.kind === 'ok');
-    if (hit) {
-      const card = cardFromSetResponse(hit.res.kind === 'ok' ? hit.res.data : null, hit.setId);
-      if (card) {
-        controller.abort(); // we have a winner, stop the remaining in-flight requests
-        return {
-          status: 'found',
-          card: { ...card, setMypCode: card.setMypCode ?? tcgdexSetMypCode(hit.setId) ?? null },
-          cached: false,
-        };
+    const isValidHit = (attempt: { res: JsonResult; card: TcgdexCard | null }) =>
+      attempt.res.kind === 'ok' && Boolean(attempt.card) && cardMatchesSetTotal(attempt.card, number);
+    const hit = await firstMatch(attempts, isValidHit);
+    if (hit && hit.card) {
+      controller.abort(); // we have a winner, stop the remaining in-flight requests
+      let card = hit.card;
+      // PT-BR Trainer names differ from the English catalog (e.g. "Ordem da Chefia" vs
+      // "Boss's Orders"). Before treating a name mismatch as a wrong card, check the
+      // Portuguese card at the same set/number; TCGdex's `pt` locale is free.
+      if (!cardNameMatches(name, card.name)) {
+        const ptRes = await fetchJson(
+          `/pt/sets/${encodeURIComponent(hit.setId)}/${encodeURIComponent(card.localId)}`
+        );
+        if (ptRes.kind === 'ok') {
+          const ptCard = cardFromSetResponse(ptRes.data, hit.setId);
+          if (ptCard && cardNameMatches(name, ptCard.name)) card = ptCard;
+        }
       }
+      return {
+        status: 'found',
+        card: { ...card, setMypCode: card.setMypCode ?? tcgdexSetMypCode(hit.setId) ?? null },
+        cached: false,
+      };
     }
 
-    // No direct hit (or a malformed response slipped through `firstMatch`): every attempt
-    // has settled by now (firstMatch only resolves null once all promises are done).
+    // No valid hit: every attempt has settled by now (firstMatch only resolves null once
+    // all promises are done). Any network hiccup means we can't be sure; otherwise every
+    // mapped set was checked (all sets for this edition, including multi-set editions like
+    // LOR -> swsh11 + swsh11tg), so this is a definitive catalog miss/hint — short-circuit
+    // instead of falling into the case-sensitive name search.
     const results = await Promise.all(attempts);
-    const anyError = results.some((r) => r.res.kind === 'error');
-    const allNotFound = results.every((r) => r.res.kind === 'not_found');
-    networkError = anyError;
-
-    if (anyError && !allNotFound) {
-      // Some candidates failed (timeout/network) while we can't be sure the others covered
-      // every real possibility: treat as a hiccup, caller falls back to MYP.
+    if (results.some((r) => r.res.kind === 'error')) {
       return { status: 'unknown', reason: 'network' };
     }
-    // Every mapped set/number combination returned 404. TCGdex may lag behind new
-    // releases, so this is only a hint — callers still check MYP Cards (authority).
-    if (setIds.length === 1 && allNotFound && results.length > 0) {
+    // If a card existed at this number but its set total disagreed with the printed
+    // denominator (e.g. "Zarude 071/103 • MA" -> ex4-071 Archie in a 95-card set), the
+    // printed edition was probably misread: fall through to the name search so the real
+    // card in another set can still be found (me06-071 Zarude, 103 cards). Every
+    // candidate 404 = definitive miss for this mapped set; short-circuit instead.
+    const sawRejectedCard = results.some((r) => r.res.kind === 'ok' && Boolean(r.card));
+    if (!sawRejectedCard) {
       return { status: 'not_found', message: notFoundMessage(name, number, edition), cached: false };
     }
   }
 
   // 2) Fallback: exact-name search filtered locally by localId. TCGdex's `localId=`
-  // filter is a "contains" match, so we compare canonical numbers ourselves.
+  // filter is a "contains" match, so we compare canonical numbers ourselves. Case variants
+  // and the `pt` locale cover all-caps OCR titles and PT-BR Trainer names.
   const cleanName = String(name ?? '').trim();
   const wantNumber = canonicalNumberKey(number);
-  if (!cleanName || !wantNumber || networkError) {
-    return { status: 'unknown', reason: networkError ? 'network' : 'no_mapping' };
-  }
-
-  const res = await fetchJson(`/en/cards?name=eq:${encodeURIComponent(cleanName)}`);
-  if (res.kind === 'error') return { status: 'unknown', reason: res.reason };
-  if (res.kind === 'not_found' || !Array.isArray(res.data)) {
-    return { status: 'unknown', reason: 'search_failed' };
+  if (!cleanName || !wantNumber) {
+    return { status: 'unknown', reason: 'no_mapping' };
   }
 
   const wantName = normalizeKey(cleanName);
-  const matches = (res.data as unknown[])
-    .map(cardFromBrief)
-    .filter((card): card is TcgdexCard => Boolean(card))
-    .filter((card) => localIdCanonical(card.localId) === wantNumber && normalizeKey(card.name) === wantName);
-
-  if (matches.length === 0) {
-    return { status: 'unknown', reason: 'not_in_search' };
+  let networkFailed = false;
+  for (const lang of ['en', 'pt'] as const) {
+    for (const variant of nameSearchVariants(cleanName)) {
+      const res = await searchCardsByExactName(lang, variant);
+      if (!res.ok) {
+        networkFailed = true;
+        continue;
+      }
+      const matches = res.cards.filter(
+        (card) =>
+          localIdCanonical(card.localId) === wantNumber &&
+          normalizeKey(card.name) === wantName &&
+          cardMatchesSetTotal(card, number)
+      );
+      if (matches.length > 0) {
+        // Prefer a card belonging to one of the mapped sets for this edition.
+        const chosen =
+          (setIds.length > 0 && matches.find((card) => Boolean(card.setId) && setIds.includes(card.setId as string))) ||
+          matches[0];
+        return {
+          status: 'found',
+          card: { ...chosen, setMypCode: chosen.setMypCode ?? null },
+          cached: false,
+        };
+      }
+    }
   }
 
-  // Prefer a card belonging to one of the mapped sets for this edition.
-  const chosen =
-    (setIds.length > 0 && matches.find((card) => Boolean(card.setId) && setIds.includes(card.setId as string))) ||
-    matches[0];
-  return {
-    status: 'found',
-    card: { ...chosen, setMypCode: chosen.setMypCode ?? null },
-    cached: false,
-  };
+  if (networkFailed) return { status: 'unknown', reason: 'network' };
+  return { status: 'not_found', message: notFoundMessage(name, number, edition), cached: false };
 }
 
 /**
@@ -277,12 +480,49 @@ export async function checkCardInTcgdex(
   if (!parsed) return { status: 'unknown', reason: 'invalid_number' };
 
   const key = cacheKey(name, number, edition);
+  const genericKey = genericCacheKey(name, number);
+
   let result: RawTcgdexCheck | null = await readCache(key);
+  if (result && result.status === 'found' && !cardMatchesSetTotal(result.card, number)) {
+    result = null;
+  }
+  // A found result cached without an edition is still valid when the card belongs to the
+  // requested edition — avoids cache misses when OCR toggles the set code between frames.
+  if (!result && edition && genericKey !== key) {
+    const generic = await readCache(genericKey);
+    if (
+      generic &&
+      generic.status === 'found' &&
+      cardMatchesSetTotal(generic.card, number) &&
+      cardMatchesEdition(generic.card, edition, number)
+    ) {
+      result = generic;
+    }
+  }
 
   if (!result) {
     try {
       result = await lookup(name, number, edition);
+      // Fuzzy fallback for OCR typos: wrong title spelling ("Smoll v" -> Smoliv) or one
+      // misread digit with the same name/set ("Pawmo 036/103" -> me06-038 Pawmo).
+      const needsFuzzy =
+        result.status === 'not_found' ||
+        (result.status === 'found' && !cardNameMatches(name, result.card.name));
+      if (needsFuzzy) {
+        const fuzzy = await lookupFuzzy(name, number, edition).catch(() => null);
+        if (fuzzy) {
+          result = {
+            status: 'found',
+            card: fuzzy.card,
+            cached: false,
+            correctedNumber: fuzzy.correctedNumber,
+          };
+        }
+      }
       await writeCache(key, result);
+      if (result.status === 'found' && genericKey !== key) {
+        await writeCache(genericKey, result);
+      }
     } catch {
       result = { status: 'unknown', reason: 'unexpected_error' };
     }
@@ -290,7 +530,10 @@ export async function checkCardInTcgdex(
 
   if (result.status !== 'found') return result;
 
-  const { confidence, mismatches } = scoreCardMatch(ocrHints, result.card);
+  const { confidence, mismatches } = scoreCardMatch(
+    { ...(ocrHints ?? {}), name: ocrHints?.name ?? name },
+    result.card
+  );
   return { ...result, confidence, mismatches };
 }
 

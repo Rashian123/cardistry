@@ -1,5 +1,6 @@
 // SQLite local-first database
 import * as SQLite from 'expo-sqlite';
+import { normalizeEditionCode, normalizeKey, parseCardNumber } from './card-number';
 
 export type Card = {
   id: string;
@@ -97,6 +98,10 @@ async function openAndMigrate() {
   // Migrations for installs created before these columns existed.
   await ensureColumn('image', 'TEXT');
   await ensureColumn('mypLink', 'TEXT');
+
+  // Merge rows that ended up duplicated when a corrected collector number kept the old
+  // id (e.g. Rotom-034-103 and Rotom-034-1030 both saved as 034/103).
+  await dedupeCollection();
 }
 
 export async function getSetting(key: string): Promise<string | null> {
@@ -132,16 +137,121 @@ function cardId(name: string, number: string): string {
   return `${name}-${number}`.replace(/[^a-zA-Z0-9-]/g, '-');
 }
 
+function canonicalNumberForCompare(number: string): string {
+  return parseCardNumber(number)?.canonical ?? String(number ?? '').trim().toLowerCase();
+}
+
+function baseNumberForCompare(number: string): string {
+  const canonical = canonicalNumberForCompare(number);
+  const slash = canonical.indexOf('/');
+  return slash >= 0 ? canonical.slice(0, slash) : canonical;
+}
+
+function totalDigits(number: string): number {
+  const tail = String(number ?? '').split('/')[1] ?? '';
+  return tail.replace(/[^0-9]/g, '').length;
+}
+
+/**
+ * True when two rows describe the same physical card: same normalized name and either the
+ * same collector number or the same base number + same edition (OCR total misread like
+ * "081/1030" vs "081/103").
+ */
+function sameStoredCard(
+  a: { name: string; number: string; set?: string | null },
+  b: { name: string; number: string; set?: string | null }
+): boolean {
+  if (normalizeKey(a.name) !== normalizeKey(b.name)) return false;
+  if (canonicalNumberForCompare(a.number) === canonicalNumberForCompare(b.number)) return true;
+  if (baseNumberForCompare(a.number) !== baseNumberForCompare(b.number)) return false;
+  const edA = normalizeEditionCode(a.set);
+  const edB = normalizeEditionCode(b.set);
+  return Boolean(edA && edB && edA === edB);
+}
+
+async function dedupeCollection(): Promise<void> {
+  if (!db) return;
+  const rows = await db.getAllAsync<Card>('SELECT * FROM cards ORDER BY createdAt ASC, rowid ASC');
+  if (rows.length <= 1) return;
+
+  const groups: Card[][] = [];
+  for (const row of rows) {
+    const group = groups.find((g) => sameStoredCard(g[0], row));
+    if (group) group.push(row);
+    else groups.push([row]);
+  }
+
+  for (const group of groups) {
+    if (group.length <= 1) continue;
+    const keep = group[0];
+    const dups = group.slice(1);
+    let quantity = keep.quantity ?? 1;
+    let number = keep.number;
+    const merged = {
+      price: keep.price ?? null,
+      priceNM: keep.priceNM ?? null,
+      priceUpdatedAt: keep.priceUpdatedAt ?? null,
+      image: keep.image ?? null,
+      mypLink: keep.mypLink ?? null,
+      rarity: keep.rarity ?? null,
+      notes: keep.notes ?? null,
+    };
+    for (const dup of dups) {
+      quantity += dup.quantity ?? 1;
+      if (merged.price == null && dup.price != null) merged.price = dup.price;
+      if (merged.priceNM == null && dup.priceNM != null) merged.priceNM = dup.priceNM;
+      if (!merged.priceUpdatedAt && dup.priceUpdatedAt) merged.priceUpdatedAt = dup.priceUpdatedAt;
+      if (!merged.image && dup.image) merged.image = dup.image;
+      if (!merged.mypLink && dup.mypLink) merged.mypLink = dup.mypLink;
+      if (!merged.rarity && dup.rarity) merged.rarity = dup.rarity;
+      if (!merged.notes && dup.notes) merged.notes = dup.notes;
+      if (
+        canonicalNumberForCompare(dup.number) !== canonicalNumberForCompare(number) &&
+        totalDigits(dup.number) < totalDigits(number)
+      ) {
+        number = dup.number;
+      }
+      await db.runAsync('UPDATE price_history SET cardId = ? WHERE cardId = ?', [keep.id, dup.id]);
+      await db.runAsync('DELETE FROM cards WHERE id = ?', [dup.id]);
+    }
+    await db.runAsync(
+      `UPDATE cards
+         SET number = ?, quantity = ?, price = ?, priceNM = ?, priceUpdatedAt = ?,
+             image = ?, mypLink = ?, rarity = ?, notes = ?
+       WHERE id = ?`,
+      [
+        number,
+        quantity,
+        merged.price,
+        merged.priceNM,
+        merged.priceUpdatedAt,
+        merged.image,
+        merged.mypLink,
+        merged.rarity,
+        merged.notes,
+        keep.id,
+      ]
+    );
+  }
+}
+
 export async function addToCollection(card: Omit<Card, 'id' | 'createdAt'>): Promise<string> {
   await initDB();
 
-  const id = cardId(card.name, card.number);
+  const candidateId = cardId(card.name, card.number);
+  const rows = await db!.getAllAsync<{ id: string; name: string; number: string; set: string }>(
+    'SELECT id, name, number, "set" FROM cards'
+  );
+  const existing = rows.find((row) => row.id === candidateId || sameStoredCard(row, card));
+  const id = existing?.id ?? candidateId;
 
   await db!.runAsync(
     `INSERT INTO cards
        (id, name, number, "set", rarity, quantity, condition, language, foil, price, priceNM, priceUpdatedAt, notes, image, mypLink)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
+       name = excluded.name,
+       number = excluded.number,
        quantity = cards.quantity + 1,
        "set" = excluded."set",
        rarity = COALESCE(excluded.rarity, cards.rarity),
@@ -184,6 +294,46 @@ export async function getCard(id: string): Promise<Card | null> {
 
   const row = await db!.getFirstAsync<Card>('SELECT * FROM cards WHERE id = ?', [id]);
   return row ? { ...row, foil: Boolean(row.foil) } : null;
+}
+
+/**
+ * Finds another row that describes the same physical card as `candidate` (same normalized
+ * name and number, or same base number + edition). Used to merge rows when a price lookup
+ * corrects a previously misread collector number.
+ */
+export async function findSameCardRow(
+  candidate: { name: string; number: string; set?: string | null },
+  excludeId?: string
+): Promise<Card | null> {
+  await initDB();
+  const rows = await db!.getAllAsync<Card>('SELECT * FROM cards');
+  for (const row of rows) {
+    if (excludeId && row.id === excludeId) continue;
+    if (sameStoredCard(row, candidate)) return { ...row, foil: Boolean(row.foil) };
+  }
+  return null;
+}
+
+/** Merges `dropId` into `keepId` (sums quantity, moves price history, fills missing fields). */
+export async function mergeCardRows(keepId: string, dropId: string): Promise<void> {
+  await initDB();
+  if (keepId === dropId) return;
+  const keep = await getCard(keepId);
+  const drop = await getCard(dropId);
+  if (!keep || !drop) return;
+
+  await db!.runAsync('UPDATE price_history SET cardId = ? WHERE cardId = ?', [keepId, dropId]);
+  await db!.runAsync('DELETE FROM cards WHERE id = ?', [dropId]);
+  await updateCard(keepId, {
+    quantity: (keep.quantity ?? 1) + (drop.quantity ?? 1),
+    price: keep.price ?? drop.price,
+    priceNM: keep.priceNM ?? drop.priceNM,
+    priceUpdatedAt: keep.priceUpdatedAt ?? drop.priceUpdatedAt,
+    image: keep.image ?? drop.image,
+    mypLink: keep.mypLink ?? drop.mypLink,
+    rarity: keep.rarity ?? drop.rarity,
+    notes: keep.notes ?? drop.notes,
+  });
 }
 
 export async function updateCard(id: string, updates: Partial<Card>): Promise<void> {

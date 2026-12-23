@@ -76,16 +76,23 @@ export function resetMypRateLimit(): void {
 }
 
 let lastRequestAt = 0;
+let backoffUntil = 0;
+let rateLimitHits = 0;
 
-// Anonymous requests are capped at 10/min by MYP; we space them 10s apart (6/min) so
-// bursts of scans/refresh never hit the limit. Personal tokens (60/min) use ~1.1s.
-const ANONYMOUS_MIN_INTERVAL_MS = 10000;
+// Anonymous requests are capped at 10/min by MYP; we space them ~6.5s apart (~9.2/min)
+// so scans/refresh stay fast while leaving headroom. When MYP reports no remaining
+// requests in the window we slow down, and a 429 triggers exponential backoff + one
+// automatic retry. Personal tokens (60/min) use ~1.1s.
+const ANONYMOUS_MIN_INTERVAL_MS = 6500;
+const ANONYMOUS_LAST_SLOT_INTERVAL_MS = 8000;
+const ANONYMOUS_EXHAUSTED_INTERVAL_MS = 12000;
 const HIGH_LIMIT_INTERVAL_MS = 1100;
 
 type QueuePriority = 'high' | 'low';
 type QueuedJob = {
   path: string;
   priority: QueuePriority;
+  attempts: number;
   resolve: (value: unknown) => void;
   reject: (err: unknown) => void;
 };
@@ -139,7 +146,11 @@ async function rawGet<T>(path: string, token: string): Promise<T> {
     rememberRateLimit(res.headers, token);
 
     if (res.status === 429) {
-      throw new Error('Limite de consultas do MYP Cards atingido. Aguarde um minuto e tente novamente.');
+      throw new MypApiError(
+        'Limite de consultas do MYP Cards atingido. Aguarde um minuto e tente novamente.',
+        429,
+        'rate_limited'
+      );
     }
     if (res.status === 403) {
       throw new Error('O MYP Cards bloqueou a requisição (Cloudflare). Tente novamente em instantes.');
@@ -185,8 +196,17 @@ async function nextRequestSpacing(): Promise<{ token: string; interval: number }
   const observedLimit =
     lastRateLimit && lastRateLimit.token === token ? lastRateLimit.limit : configuredLimit;
   const limit = Math.max(1, Math.min(configuredLimit, observedLimit));
-  const interval = limit <= 10 ? ANONYMOUS_MIN_INTERVAL_MS : Math.max(HIGH_LIMIT_INTERVAL_MS, Math.ceil(60000 / limit) + 100);
-  return { token, interval };
+  if (limit <= 10) {
+    const remaining = lastRateLimit && lastRateLimit.token === token ? lastRateLimit.remaining : null;
+    const interval =
+      remaining === 0
+        ? ANONYMOUS_EXHAUSTED_INTERVAL_MS
+        : remaining === 1
+          ? ANONYMOUS_LAST_SLOT_INTERVAL_MS
+          : ANONYMOUS_MIN_INTERVAL_MS;
+    return { token, interval };
+  }
+  return { token, interval: Math.max(HIGH_LIMIT_INTERVAL_MS, Math.ceil(60000 / limit) + 100) };
 }
 
 async function drainQueue(): Promise<void> {
@@ -195,7 +215,7 @@ async function drainQueue(): Promise<void> {
   try {
     while (highQueue.length > 0 || lowQueue.length > 0) {
       const { token, interval } = await nextRequestSpacing();
-      const wait = lastRequestAt + interval - Date.now();
+      const wait = Math.max(lastRequestAt + interval, backoffUntil) - Date.now();
       if (wait > 0) await sleep(wait);
       // Pick the job only after waiting so an interactive request that arrived while a
       // background (low priority) one was sleeping goes first.
@@ -204,8 +224,21 @@ async function drainQueue(): Promise<void> {
       lastRequestAt = Date.now();
       try {
         const result = await rawGet<unknown>(job.path, token);
+        rateLimitHits = 0;
+        backoffUntil = 0;
         job.resolve(result);
       } catch (err) {
+        const isRateLimited = err instanceof MypApiError && err.status === 429;
+        if (isRateLimited) {
+          rateLimitHits += 1;
+          const delay = Math.min(60000, 8000 * 2 ** (rateLimitHits - 1));
+          backoffUntil = Date.now() + delay;
+          if (job.attempts < 1) {
+            job.attempts += 1;
+            (job.priority === 'low' ? lowQueue : highQueue).unshift(job);
+            continue;
+          }
+        }
         job.reject(err);
       }
     }
@@ -223,7 +256,13 @@ async function drainQueue(): Promise<void> {
 export function apiGet<T>(path: string, options?: { priority?: QueuePriority }): Promise<T> {
   const priority: QueuePriority = options?.priority === 'low' ? 'low' : 'high';
   return new Promise<T>((resolve, reject) => {
-    const job: QueuedJob = { path, priority, resolve: resolve as (value: unknown) => void, reject };
+    const job: QueuedJob = {
+      path,
+      priority,
+      attempts: 0,
+      resolve: resolve as (value: unknown) => void,
+      reject,
+    };
     (priority === 'low' ? lowQueue : highQueue).push(job);
     void drainQueue();
   });

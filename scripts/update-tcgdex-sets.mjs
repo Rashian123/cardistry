@@ -87,6 +87,12 @@ const workers = Array.from({ length: 6 }, async () => {
       abbreviation: d.abbreviation?.official ? String(d.abbreviation.official).trim().toUpperCase() : null,
       tcgOnline: d.tcgOnline ? String(d.tcgOnline).trim().toUpperCase() : null,
       releaseDate: d.releaseDate || null,
+      cardCountOfficial: Number.isFinite(Number(d.cardCount?.official ?? brief.cardCount?.official))
+        ? Number(d.cardCount?.official ?? brief.cardCount?.official)
+        : null,
+      cardCountTotal: Number.isFinite(Number(d.cardCount?.total ?? brief.cardCount?.total))
+        ? Number(d.cardCount?.total ?? brief.cardCount?.total)
+        : null,
     });
   }
 });
@@ -179,11 +185,26 @@ for (const edition of mypEditions) {
 }
 const sortedSetToMyp = Object.fromEntries(Object.entries(setToMyp).sort(([a], [b]) => a.localeCompare(b)));
 
+// Printed set totals from TCGdex (`cardCount.official` / `cardCount.total`), used to reject
+// OCR-misread denominators (e.g. "034/1030" or "071/103" on a 95-card set) without a request.
+const sortedSetCounts = Object.fromEntries(
+  details
+    .filter((d) => d.cardCountOfficial != null || d.cardCountTotal != null)
+    .map((d) => [d.id, { official: d.cardCountOfficial, total: d.cardCountTotal }])
+    .sort(([a], [b]) => a.localeCompare(b))
+);
+
 const editionLines = Object.entries(sortedEditions)
   .map(([code, ids]) => `  ${JSON.stringify(code)}: [${ids.map((id) => JSON.stringify(id)).join(', ')}],`)
   .join('\n');
 const reverseLines = Object.entries(sortedSetToMyp)
   .map(([id, code]) => `  ${JSON.stringify(id)}: ${JSON.stringify(code)},`)
+  .join('\n');
+const countLines = Object.entries(sortedSetCounts)
+  .map(
+    ([id, count]) =>
+      `  ${JSON.stringify(id)}: { official: ${count.official ?? 'null'}, total: ${count.total ?? 'null'} },`
+  )
   .join('\n');
 
 const content = `// TCGdex catalog mapping for Pokémon sets (printed set code / MYP edition code -> TCGdex set ids).
@@ -203,6 +224,13 @@ ${editionLines}
 /** TCGdex set id -> MYP Cards edition code (used for card_code lookup / display). */
 export const TCGDEX_SET_MYP: Readonly<Record<string, string>> = {
 ${reverseLines}
+};
+
+/** TCGdex set id -> printed set total(s), used to validate OCR collector numbers. */
+export const TCGDEX_SET_CARD_COUNTS: Readonly<
+  Record<string, { official: number | null; total: number | null }>
+> = {
+${countLines}
 };
 `;
 

@@ -84,6 +84,59 @@ test('unknown printed code has no mapping (caller falls back to name search)', (
   assert.deepEqual(catalog.tcgdexSetCandidates('ZZZ', '079'), []);
 });
 
+test('cardMatchesSetTotal validates OCR totals against the set cardCount', () => {
+  // Rotom 034/1030 on DLR (me06, official 103): total misread, rejected.
+  assert.equal(catalog.cardMatchesSetTotal({ setId: 'me06' }, '034/1030'), false);
+  assert.equal(catalog.cardMatchesSetTotal({ setId: 'me06' }, '034/103'), true);
+  // Zarude 071/103 wrongly routed to MA (ex4, official 95): rejected.
+  assert.equal(catalog.cardMatchesSetTotal({ setId: 'ex4' }, '071/103'), false);
+  assert.equal(catalog.cardMatchesSetTotal({ setId: 'ex4' }, '071/95'), true);
+  // Tolerates secret rares when the set total is larger than the official count.
+  assert.equal(catalog.cardMatchesSetTotal({ setId: 'me06' }, '071/141'), true);
+  // Unknown set / slashless / no-total numbers are never rejected here.
+  assert.equal(catalog.cardMatchesSetTotal({ setId: 'does-not-exist' }, '001/999'), true);
+  assert.equal(catalog.cardMatchesSetTotal({ setId: 'me06' }, '098/∞'), true);
+  assert.equal(catalog.cardMatchesSetTotal({ setId: 'me06' }, '098'), true);
+  // Uses the set metadata carried by the card response when present.
+  assert.equal(
+    catalog.cardMatchesSetTotal({ setId: 'me06', setOfficialCount: 103, setTotalCount: 141 }, '034/1030'),
+    false
+  );
+  assert.equal(
+    catalog.cardMatchesSetTotal({ setId: 'me06', setOfficialCount: 103, setTotalCount: 141 }, '034/141'),
+    true
+  );
+});
+
+test('cardNameMatches accepts OCR noise and rejects wrong cards', () => {
+  assert.equal(catalog.cardNameMatches('Sableye', 'Sableye'), true);
+  assert.equal(catalog.cardNameMatches('sableye', 'Sableye'), true);
+  assert.equal(catalog.cardNameMatches('Zarude', 'Archie'), false);
+  assert.equal(catalog.cardNameMatches('Zarude', 'Zarude'), true);
+  assert.equal(catalog.cardNameMatches('sagatite', 'Sprigatito'), false);
+  assert.equal(catalog.cardNameMatches('Pikachu ex', 'Pikachu ex'), true);
+  assert.equal(catalog.cardNameMatches('Mr. Mime', 'Mr Mime'), true);
+});
+
+test('scoreCardMatch: wrong card name drops confidence below the fast path', () => {
+  // Zarude DLR 071/103 read with edition "MA" used to match Archie (ex4-071).
+  const { confidence, mismatches } = catalog.scoreCardMatch(
+    { name: 'Zarude', hp: 130, stage: 'basic' },
+    { name: 'Archie', hp: null, stage: null, evolveFrom: null, setOfficialCount: 95 }
+  );
+  assert.ok(confidence < 60, `expected < 60, got ${confidence}`);
+  assert.ok(mismatches.some((m) => m.startsWith('name ')));
+});
+
+test('scoreCardMatch: matching name does not penalize', () => {
+  const { confidence, mismatches } = catalog.scoreCardMatch(
+    { name: 'Sableye', hp: 80, stage: 'basic' },
+    { name: 'Sableye', hp: 80, stage: 'Basic', evolveFrom: null }
+  );
+  assert.equal(confidence, 100);
+  assert.deepEqual(mismatches, []);
+});
+
 test('scoreCardMatch: no OCR hints never penalizes', () => {
   const { confidence, mismatches } = catalog.scoreCardMatch(null, { hp: 330, stage: 'Stage2', evolveFrom: 'Charmeleon' });
   assert.equal(confidence, 100);

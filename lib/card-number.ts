@@ -53,7 +53,7 @@ export function parseCardNumber(raw: string): ParsedCardNumber | null {
     const raw1 = prefixed[2];
     const prefix2 = prefixed[3].toUpperCase();
     const raw2 = prefixed[4];
-    if (parseInt(raw2, 10) === 0) return null;
+    if (parseInt(raw1, 10) === 0 || parseInt(raw2, 10) === 0) return null;
     const display = `${prefix1}${raw1.padStart(2, '0')}/${prefix2}${raw2.padStart(2, '0')}`;
     const canonical = `${prefix1.toLowerCase()}${stripLeadingZeros(raw1)}/${prefix2.toLowerCase()}${stripLeadingZeros(raw2)}`;
     return { display, canonical };
@@ -63,6 +63,7 @@ export function parseCardNumber(raw: string): ParsedCardNumber | null {
   if (infinite) {
     const prefix = (infinite[1] || '').toUpperCase();
     const raw1 = infinite[2];
+    if (parseInt(raw1, 10) === 0) return null;
     if (prefix) {
       return {
         display: `${prefix}${raw1.padStart(2, '0')}/∞`,
@@ -79,7 +80,7 @@ export function parseCardNumber(raw: string): ParsedCardNumber | null {
   if (numeric) {
     const raw1 = numeric[1];
     const raw2 = numeric[2];
-    if (parseInt(raw2, 10) === 0) return null;
+    if (parseInt(raw1, 10) === 0 || parseInt(raw2, 10) === 0) return null;
     return {
       display: `${raw1.padStart(3, '0')}/${raw2}`,
       canonical: `${stripLeadingZeros(raw1)}/${stripLeadingZeros(raw2)}`,
@@ -91,6 +92,7 @@ export function parseCardNumber(raw: string): ParsedCardNumber | null {
     const prefix = (slashless[1] || '').toUpperCase();
     const digits = slashless[2];
     if (!prefix && digits.length > 3) return null; // avoid years and long numbers
+    if (parseInt(digits, 10) === 0) return null;
     if (prefix) {
       return {
         display: `${prefix}${digits}`,

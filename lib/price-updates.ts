@@ -2,7 +2,7 @@
 // The card is saved immediately (validated by TCGdex) and the MYP Cards price request
 // runs later in the rate-limited queue; when it finishes we persist the price and notify
 // the screens currently listening (scan popup, collection list, manual screen).
-import { getCard, recordPriceHistory, updateCard, type Card } from './db';
+import { findSameCardRow, getCard, mergeCardRows, recordPriceHistory, updateCard, type Card } from './db';
 import { fetchPrice, type PriceData, type PriceResult } from './prices';
 
 export type PriceUpdate = {
@@ -50,6 +50,19 @@ export async function persistPriceResult(cardId: string, data: PriceData): Promi
   if (data.minNM != null) updates.priceNM = data.minNM;
   if (card?.image) updates.image = card.image;
   if (card?.link) updates.mypLink = card.link;
+
+  // A corrected number/name/set can collide with a row already saved under the right
+  // number (e.g. Rotom-034-1030 corrected to 034/103 next to an existing Rotom-034-103).
+  // Merge that row into this one instead of leaving two rows for the same card.
+  const proposed = {
+    name: updates.name ?? existing.name,
+    number: updates.number ?? existing.number,
+    set: updates.set ?? existing.set,
+  };
+  const duplicate = await findSameCardRow(proposed, cardId).catch(() => null);
+  if (duplicate) {
+    await mergeCardRows(cardId, duplicate.id).catch(() => {});
+  }
 
   if (Object.keys(updates).length > 0) {
     await updateCard(cardId, updates);

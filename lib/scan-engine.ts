@@ -38,7 +38,12 @@ type VoteEntry = ScanCandidate & { weight: number };
 type SuppressedEntry = {
   nameKey: string;
   numberKey: string;
+  /** Collector number without the set total ("034/103" and "034/1030" share "34"). */
+  baseNumberKey: string;
+  edition: string | null;
   lastSeenAt: number;
+  /** Short window after adding where any title with the same number is the same card. */
+  lockoutUntil: number;
 };
 
 export type CardScanTrackerOptions = {
@@ -48,21 +53,39 @@ export type CardScanTrackerOptions = {
   leaveMs?: number;
   /** Single-frame title score that is confident enough to trigger immediately. */
   strongSingleFrameScore?: number;
+  /** Post-add lockout (same number, different OCR title) before the card leaves the frame. */
+  lockoutMs?: number;
 };
 
 const DEFAULT_OPTIONS = {
   windowMs: 1800,
   leaveMs: 1800,
-  strongSingleFrameScore: 80,
+  strongSingleFrameScore: 70,
+  lockoutMs: 3500,
 };
 
 const ALTERNATE_WEIGHT = 0.35;
 const MIN_ALTERNATE_FRAMES = 3;
 
+function baseNumberKey(canonical: string): string {
+  const slash = canonical.indexOf('/');
+  if (slash >= 0) return canonical.slice(0, slash);
+  const match = canonical.match(/^([a-z]+)?(\d+)$/);
+  if (match) return `${match[1] ?? ''}${match[2]}`;
+  return canonical;
+}
+
+function editionsCompatible(a: string | null | undefined, b: string | null | undefined): boolean {
+  const edA = normalizeEditionCode(a);
+  const edB = normalizeEditionCode(b);
+  return !edA || !edB || edA === edB;
+}
+
 export class CardScanTracker {
   private readonly windowMs: number;
   private readonly leaveMs: number;
   private readonly strongSingleFrameScore: number;
+  private readonly lockoutMs: number;
   private readonly votes = new Map<string, VoteEntry>();
   private readonly suppressed = new Map<string, SuppressedEntry>();
 
@@ -70,6 +93,7 @@ export class CardScanTracker {
     this.windowMs = options.windowMs ?? DEFAULT_OPTIONS.windowMs;
     this.leaveMs = options.leaveMs ?? DEFAULT_OPTIONS.leaveMs;
     this.strongSingleFrameScore = options.strongSingleFrameScore ?? DEFAULT_OPTIONS.strongSingleFrameScore;
+    this.lockoutMs = options.lockoutMs ?? DEFAULT_OPTIONS.lockoutMs;
   }
 
   reset(): void {
@@ -87,15 +111,22 @@ export class CardScanTracker {
     const nameKeys = names.map((n) => normalizeKey(n)).filter(Boolean);
     const number = parsed.number ? parseCardNumber(parsed.number) : null;
     const edition = parsed.edition ? normalizeEditionCode(parsed.edition) : null;
+    const numberBase = number ? baseNumberKey(number.canonical) : null;
 
-    // Keep suppressed cards suppressed while their title is still being seen, even if the
-    // number is unreadable in this frame (blur, glare, etc).
+    // Expire entries that have been out of view first, then keep active ones suppressed
+    // while they are still being seen, even if the title or number is unreadable in this
+    // frame (blur, glare, attack name mistaken for title).
+    this.expireSuppressed(now);
     for (const entry of this.suppressed.values()) {
-      if (nameKeys.includes(entry.nameKey)) {
+      const nameSeen = nameKeys.includes(entry.nameKey);
+      const numberSeen =
+        numberBase !== null &&
+        entry.baseNumberKey === numberBase &&
+        editionsCompatible(entry.edition, edition);
+      if (nameSeen || numberSeen) {
         entry.lastSeenAt = now;
       }
     }
-    this.expireSuppressed(now);
 
     if (!number || names.length === 0) {
       return null;
@@ -104,14 +135,11 @@ export class CardScanTracker {
     names.forEach((rawName, index) => {
       const nameKey = normalizeKey(rawName);
       if (!nameKey) return;
+      if (this.findSuppressed(nameKey, number.canonical, numberBase ?? '', edition, now)) return;
+
       const key = `${nameKey}|${number.canonical}`;
       const isTop = index === 0;
       const weight = isTop ? 1 : ALTERNATE_WEIGHT;
-
-      const suppressed = this.suppressed.get(key);
-      if (suppressed) {
-        suppressed.lastSeenAt = now;
-      }
 
       const existing = this.votes.get(key);
       if (existing) {
@@ -149,7 +177,7 @@ export class CardScanTracker {
       }
     });
 
-    const ready = Array.from(this.votes.values()).filter((entry) => this.isReady(entry));
+    const ready = Array.from(this.votes.values()).filter((entry) => this.isReady(entry, now));
     if (ready.length === 0) {
       return null;
     }
@@ -179,11 +207,17 @@ export class CardScanTracker {
       lastSeenAt: chosen.lastSeenAt,
     };
 
-    // Suppress until the card leaves the view and clear votes so the next card starts clean.
+    // Suppress the physical card until it leaves the view and clear votes so the next
+    // card starts clean. The suppression matches by base number + compatible edition so
+    // OCR misreads of the same card ("034/103" vs "034/1030", attack name as title) don't
+    // add duplicates.
     this.suppressed.set(candidate.key, {
       nameKey: candidate.nameKey,
       numberKey: candidate.numberKey,
+      baseNumberKey: baseNumberKey(candidate.numberKey),
+      edition: candidate.edition ? normalizeEditionCode(candidate.edition) : null,
       lastSeenAt: now,
+      lockoutUntil: now + this.lockoutMs,
     });
     this.votes.clear();
 
@@ -195,8 +229,28 @@ export class CardScanTracker {
     return this.suppressed.size;
   }
 
-  private isReady(entry: VoteEntry): boolean {
-    if (this.suppressed.has(entry.key)) return false;
+  private findSuppressed(
+    nameKey: string,
+    numberKey: string,
+    baseKey: string,
+    edition: string | null,
+    _now: number
+  ): SuppressedEntry | null {
+    for (const entry of this.suppressed.values()) {
+      if (!editionsCompatible(entry.edition, edition)) continue;
+      if (entry.nameKey === nameKey && entry.numberKey === numberKey) return entry;
+      // Same collector number while the card is still in view = same physical card, even
+      // when OCR re-reads a misread set total ("034/103" vs "034/1030") or picks an
+      // attack name as the title ("Kommo-o" -> "Martelada").
+      if (entry.baseNumberKey === baseKey) return entry;
+    }
+    return null;
+  }
+
+  private isReady(entry: VoteEntry, now: number): boolean {
+    if (this.findSuppressed(entry.nameKey, entry.numberKey, baseNumberKey(entry.numberKey), entry.edition ?? null, now)) {
+      return false;
+    }
     if (entry.topFrames >= 1 && entry.nameScore >= this.strongSingleFrameScore) {
       return true;
     }

@@ -336,6 +336,30 @@ export default function ScanScreen() {
     []
   );
 
+  /**
+   * Confirms a candidate with MYP Cards in the background (authority for cards TCGdex
+   * couldn't validate or disagreed with). Never blocks the camera/scanner UI.
+   */
+  const confirmWithMyp = useCallback(
+    async (candidate: ScanCandidate, params: { edition?: string | null; preferCodeLookup: boolean }) => {
+      try {
+        const result = await fetchPrice(candidate.name, candidate.number, params.edition ?? undefined, {
+          skipTcgdexCheck: true,
+          preferCodeLookup: params.preferCodeLookup,
+        });
+        if (result.status === 'error') {
+          setMessage(result.message);
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+          return;
+        }
+        await storeCard(candidate.name, candidate.number, result.data);
+      } catch (err) {
+        setMessage(err instanceof Error ? err.message : 'Erro ao adicionar a carta');
+      }
+    },
+    [storeCard]
+  );
+
   const processCandidate = useCallback(
     async (candidate: ScanCandidate) => {
       if (busyRef.current !== 'idle') return;
@@ -346,6 +370,10 @@ export default function ScanScreen() {
       scanHintRef.current = null;
       setScanHint(null);
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+
+      // The MYP Cards fallback runs after the camera lock is released so the scanner is
+      // never frozen for 10-40s behind the MYP rate-limit queue.
+      let backgroundConfirm: (() => Promise<void>) | null = null;
 
       try {
         // 1) Free TCGdex catalog check. A hit validates the card and gives us the set;
@@ -363,7 +391,8 @@ export default function ScanScreen() {
         if (check.status === 'found' && check.confidence >= CONFIDENCE_FAST_PATH) {
           const parsedNumber = parseCardNumber(candidate.number);
           const storedName = check.card.name || candidate.name;
-          const storedNumber = parsedNumber?.display || candidate.number.trim();
+          const storedNumber =
+            check.correctedNumber || parsedNumber?.display || candidate.number.trim();
           const editionCode = check.card.setMypCode || normalizeEditionCode(candidate.edition) || '';
           await addValidatedCard({
             lookupName: check.card.name || candidate.name,
@@ -376,41 +405,37 @@ export default function ScanScreen() {
           return;
         }
 
-        // 3) TCGdex matched something but the OCR details (HP/stage/evolves-from) disagree
-        //    with it — likely a misread number/print. Skip the fast path and let MYP Cards
-        //    confirm (still preferring the exact set/number code lookup, no name re-check).
+        // 3) TCGdex matched something but the OCR details (name/HP/stage/evolves-from)
+        //    disagree with it — likely a misread number/print. Let MYP Cards confirm.
         if (check.status === 'found') {
-          const editionCode = check.card.setMypCode || normalizeEditionCode(candidate.edition) || '';
-          const result = await fetchPrice(candidate.name, candidate.number, editionCode || candidate.edition, {
-            skipTcgdexCheck: true,
-            preferCodeLookup: true,
-          });
-          if (result.status === 'error') {
-            setMessage(result.message);
-            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-            return;
-          }
-          await storeCard(candidate.name, candidate.number, result.data);
-          return;
+          const nameMismatch = check.mismatches.some((m) => m.startsWith('name '));
+          const editionCode = nameMismatch
+            ? normalizeEditionCode(candidate.edition) || ''
+            : check.card.setMypCode || normalizeEditionCode(candidate.edition) || '';
+          setMessage('Confirmando carta no MYP Cards...');
+          backgroundConfirm = () =>
+            confirmWithMyp(candidate, {
+              edition: editionCode || candidate.edition,
+              preferCodeLookup: !nameMismatch,
+            });
+        } else {
+          // 4) TCGdex could not confirm it (unmapped edition / new release / offline): MYP
+          //    Cards remains the final authority for the card + price (already checked
+          //    TCGdex once, so skip the duplicate catalog lookup).
+          setMessage('Confirmando carta no MYP Cards...');
+          backgroundConfirm = () =>
+            confirmWithMyp(candidate, { edition: candidate.edition, preferCodeLookup: false });
         }
-
-        // 4) TCGdex could not confirm it (unmapped edition / new release / offline): keep
-        //    the blocking MYP lookup, the final authority for the card + price.
-        const result = await fetchPrice(candidate.name, candidate.number, candidate.edition);
-        if (result.status === 'error') {
-          setMessage(result.message);
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-          return;
-        }
-        await storeCard(candidate.name, candidate.number, result.data);
       } catch (err) {
         setMessage(err instanceof Error ? err.message : 'Erro ao adicionar a carta');
       } finally {
         busyRef.current = 'idle';
         setBusy('idle');
       }
+
+      if (backgroundConfirm) void backgroundConfirm();
     },
-    [addValidatedCard, storeCard]
+    [addValidatedCard, confirmWithMyp]
   );
 
   const handleScanResult = useCallback(

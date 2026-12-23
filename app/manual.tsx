@@ -138,7 +138,7 @@ export default function ManualAddScreen() {
       //    background queue — the fast path.
       if (check.status === 'found' && check.confidence >= CONFIDENCE_FAST_PATH) {
         const storedName = check.card.name || name;
-        const storedNumber = parseCardNumber(number)?.display || number;
+        const storedNumber = check.correctedNumber || parseCardNumber(number)?.display || number;
         const editionCode = check.card.setMypCode || normalizeEditionCode(edition) || '';
         const image = tcgdexPreviewImage(check.card);
         const cardId = await addToCollection({
@@ -159,17 +159,22 @@ export default function ManualAddScreen() {
         return;
       }
 
-      // 3) TCGdex matched something but the structured fields (HP/stage/evolves-from)
+      // 3) TCGdex matched something but the structured fields (name/HP/stage/evolves-from)
       //    disagree with it — possibly the wrong number/print. Skip the fast path and let
-      //    MYP Cards confirm (still preferring the exact set/number code lookup).
+      //    MYP Cards confirm (a suspect name mismatch shouldn't force a code lookup with
+      //    the wrong catalog set).
       setMessage('Consultando preço no MYP Cards...');
-      const editionCode = check.status === 'found' ? check.card.setMypCode || normalizeEditionCode(edition) || '' : '';
-      const result =
-        check.status === 'found'
-          ? await fetchPrice(name, number, editionCode || edition, { skipTcgdexCheck: true, preferCodeLookup: true })
-          : // 4) TCGdex could not confirm it (unmapped edition / new release / offline):
-            //    blocking MYP lookup, the final authority for the card + price.
-            await fetchPrice(name, number, edition);
+      const nameMismatch = check.status === 'found' && check.mismatches.some((m) => m.startsWith('name '));
+      const editionCode =
+        check.status === 'found' && !nameMismatch
+          ? check.card.setMypCode || normalizeEditionCode(edition) || ''
+          : normalizeEditionCode(edition) || '';
+      // 4) TCGdex could not confirm it (unmapped edition / new release / offline):
+      //    MYP Cards remains the final authority — skip the duplicate catalog lookup.
+      const result = await fetchPrice(name, number, editionCode || edition, {
+        skipTcgdexCheck: true,
+        preferCodeLookup: check.status === 'found' && !nameMismatch,
+      });
       if (result.status === 'error') {
         setMessage(result.message);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});

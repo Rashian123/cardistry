@@ -22,6 +22,8 @@ const line = (text, x, y, w, h) => ({
   width: w * CARD.w,
   height: h * CARD.h,
 });
+// Raw image-space line (for fixtures captured verbatim from the device [OCR] log).
+const rawLine = (text, x, y, w, h) => ({ text, x, y, width: w, height: h });
 
 const fixtures = [
   {
@@ -193,7 +195,7 @@ const fixtures = [
       line('Fraqueza x2 Resistência', 0.06, 0.86, 0.3, 0.016),
       line('D MEPE 096', 0.06, 0.955, 0.2, 0.015),
     ],
-    expect: { name: 'Moltres', number: '096', edition: 'MEP' },
+    expect: { name: 'Moltres', number: '096', edition: 'MEP', hp: 120 },
   },
   {
     label: 'MEPE EN 079 (language torn but present)',
@@ -233,7 +235,7 @@ const fixtures = [
       line('2026 Pokémon/Nintendo/Creatures/GAME FREAK', 0.42, 0.75, 0.5, 0.009),
       line('O DLRn o6o/103 O', 0.29, 0.73, 0.26, 0.017),
     ],
-    expect: { name: 'Sableye', number: '060/103', edition: 'DLR' },
+    expect: { name: 'Sableye', number: '060/103', edition: 'DLR', hp: 80, stage: 'basic' },
   },
   {
     label: 'DLR 060/103 real OCR (glued ODLR + slash lost)',
@@ -248,7 +250,7 @@ const fixtures = [
       line('2026 Pokémon/Nintendo/Creatures/GAME FREAK', 0.42, 0.75, 0.5, 0.009),
       line('ODLR O6o 103O', 0.29, 0.73, 0.26, 0.017),
     ],
-    expect: { name: 'Sableye', number: '060/103', edition: 'DLR' },
+    expect: { name: 'Sableye', number: '060/103', edition: 'DLR', hp: 80, stage: 'basic' },
   },
   {
     // Real full-frame OCR: "DURn" is DLR misread, but the slash number still resolves
@@ -268,7 +270,7 @@ const fixtures = [
       line('2026 Pokémon/Nintendo/Creatures/GAME FREAK', 0.42, 0.71, 0.5, 0.008),
       line('O DURn 081/103 O', 0.31, 0.69, 0.26, 0.017),
     ],
-    expect: { name: 'Swablu', number: '081/103', edition: null, stage: 'basic' },
+    expect: { name: 'Swablu', number: '081/103', edition: null, stage: 'basic', hp: 50 },
   },
   {
     // Partial OCR (only title + attacks read): attack damage "20" must not be taken as
@@ -346,6 +348,290 @@ const fixtures = [
     ],
     expect: { name: 'Charizard', number: '004/102', edition: null, stage: 'stage2' },
   },
+  {
+    // Real leaks seen in the debug video: corrupted "BÁSICO" merged with the title.
+    label: 'OCR-corrupted stage prefix SÁSICO stripped from title',
+    lines: [
+      line('SÁSICO Swablu', 0.2, 0.25, 0.3, 0.03),
+      line('50*', 0.64, 0.27, 0.07, 0.024),
+      line('O DLR 081/103', 0.3, 0.73, 0.26, 0.017),
+    ],
+    expect: { name: 'Swablu', number: '081/103', edition: 'DLR', hp: 50, stage: 'basic' },
+  },
+  {
+    label: 'OCR-corrupted stage prefix I ÁSICO / D BÁSICO stripped from title',
+    lines: [
+      line('I ÁSICO Swablu', 0.2, 0.25, 0.3, 0.03),
+      line('50*', 0.64, 0.27, 0.07, 0.024),
+      line('O DLR 081/103', 0.3, 0.73, 0.26, 0.017),
+    ],
+    expect: { name: 'Swablu', number: '081/103', edition: 'DLR', hp: 50, stage: 'basic' },
+  },
+  {
+    label: 'OCR-corrupted stage prefix BÁSI CO (split word) stripped from title',
+    lines: [
+      line('BÁSI CO Swablu', 0.2, 0.25, 0.3, 0.03),
+      line('50*', 0.64, 0.27, 0.07, 0.024),
+      line('O DLR 081/103', 0.3, 0.73, 0.26, 0.017),
+    ],
+    expect: { name: 'Swablu', number: '081/103', edition: 'DLR', hp: 50, stage: 'basic' },
+  },
+  {
+    label: 'OCR-corrupted stage prefix BÁ SICO (split word) stripped from title',
+    lines: [
+      line('BÁ SICO Swablu', 0.2, 0.25, 0.3, 0.03),
+      line('50*', 0.64, 0.27, 0.07, 0.024),
+      line('O DLR 081/103', 0.3, 0.73, 0.26, 0.017),
+    ],
+    expect: { name: 'Swablu', number: '081/103', edition: 'DLR', hp: 50, stage: 'basic' },
+  },
+  {
+    label: 'OCR-corrupted D BÁSICO prefix stripped from title',
+    lines: [
+      line('D BÁSICO Swablu', 0.2, 0.25, 0.3, 0.03),
+      line('50*', 0.64, 0.27, 0.07, 0.024),
+      line('O DLR 081/103', 0.3, 0.73, 0.26, 0.017),
+    ],
+    expect: { name: 'Swablu', number: '081/103', edition: 'DLR', hp: 50, stage: 'basic' },
+  },
+  {
+    // Real debug frame: Rotom 034/103 read with total "1030" (TCGdex rejects it by
+    // set cardCount, and the MYP name lookup falls back to base number + edition).
+    label: 'Rotom 034/1030 real OCR keeps total for catalog validation',
+    lines: [
+      line('„90', 0.65, 0.24, 0.07, 0.029),
+      line('Rotom', 0.36, 0.23, 0.2, 0.03),
+      line('BÁSICO', 0.27, 0.23, 0.07, 0.013),
+      line('Choque', 0.43, 0.51, 0.2, 0.02),
+      line('O DLR 034/1030', 0.29, 0.73, 0.26, 0.017),
+    ],
+    expect: { name: 'Rotom', number: '034/1030', edition: 'DLR', hp: 90, stage: 'basic' },
+  },
+  {
+    label: 'attack name is not chosen over the real title',
+    lines: [
+      line('Growlithe', 0.2, 0.24, 0.2, 0.03),
+      line('Rugido', 0.43, 0.51, 0.15, 0.02),
+      line('Chama', 0.43, 0.62, 0.15, 0.02),
+      line('O DLR 018/103', 0.29, 0.73, 0.26, 0.017),
+    ],
+    expect: { name: 'Growlithe', number: '018/103', edition: 'DLR' },
+  },
+  {
+    label: 'loose HP 120 without HP/PS letters in top-right',
+    lines: [
+      line('Charizard', 0.1, 0.05, 0.4, 0.045),
+      line('120', 0.78, 0.045, 0.07, 0.026),
+      line('4/102', 0.8, 0.94, 0.1, 0.014),
+    ],
+    expect: { name: 'Charizard', number: '004/102', edition: null, hp: 120 },
+  },
+  {
+    label: 'PT-BR trainer label "Apoiador" is never a card title',
+    lines: [
+      line('Apoiador', 0.08, 0.04, 0.2, 0.025),
+      line('Ordem da Chefia', 0.1, 0.08, 0.4, 0.04),
+      line('SV2 172/193', 0.05, 0.955, 0.22, 0.014),
+    ],
+    expect: { name: 'Ordem da Chefia', number: '172/193', edition: 'SV2' },
+  },
+  {
+    // Real device leak: Kommo-o read with attack damage "170" on the attack row (no
+    // bottom metadata recognized) triggered a bogus slashless number lookup.
+    label: 'attack damage 170 is not a collector number',
+    lines: [
+      line('170', 0.65, 0.24, 0.07, 0.029),
+      line('Kommo-o', 0.36, 0.23, 0.25, 0.03),
+      line('BÁSICO', 0.27, 0.23, 0.07, 0.013),
+      line('Habilidade', 0.43, 0.42, 0.2, 0.02),
+      line('Martelada', 0.43, 0.63, 0.2, 0.02),
+      line('170', 0.72, 0.63, 0.05, 0.02),
+      line('Fraqueza x2 Resistência', 0.29, 0.72, 0.45, 0.016),
+      line('Ele ataca com força.', 0.44, 0.78, 0.5, 0.012),
+    ],
+    expect: { name: 'Kommo-o', number: null, edition: null, hp: 170, stage: 'basic' },
+  },
+  {
+    // Real device leak: Drowzee weakness/resistance row read as "Resistência -30" was
+    // taken as collector number "30".
+    label: 'weakness/resistance value -30 is not a collector number',
+    lines: [
+      line('„80', 0.65, 0.24, 0.07, 0.029),
+      line('Drowzee', 0.36, 0.23, 0.2, 0.03),
+      line('BÁSICO', 0.27, 0.23, 0.07, 0.013),
+      line('Pancada', 0.43, 0.51, 0.2, 0.02),
+      line('20', 0.72, 0.51, 0.05, 0.02),
+      line('Fraqueza x2', 0.29, 0.66, 0.15, 0.016),
+      line('Resistência -30', 0.42, 0.66, 0.18, 0.016),
+      line('Ela se esconde na escuridão das cavernas.', 0.44, 0.71, 0.5, 0.012),
+    ],
+    expect: { name: 'Drowzee', number: null, edition: null, hp: 80, stage: 'basic' },
+  },
+  {
+    label: 'bare 3-digit promo number at the bottom-right still works',
+    lines: [
+      line('Charmeleon', 0.12, 0.05, 0.32, 0.045),
+      line('HP 90', 0.7, 0.05, 0.2, 0.035),
+      line('Ember', 0.2, 0.65, 0.3, 0.03),
+      line('079', 0.82, 0.955, 0.08, 0.014),
+    ],
+    expect: { name: 'Charmeleon', number: '079', edition: null },
+  },
+  {
+    // Real device leak: Drowzee DLR 043/103 read with total "1030" (MYP fallback fixes
+    // it by base number 043 + edition DLR).
+    label: 'Drowzee 043/1030 real OCR keeps total for MYP fallback',
+    lines: [
+      line('„80', 0.65, 0.24, 0.07, 0.029),
+      line('Drowzee', 0.36, 0.23, 0.2, 0.03),
+      line('BÁSICO', 0.27, 0.23, 0.07, 0.013),
+      line('Pancada', 0.43, 0.51, 0.2, 0.02),
+      line('20', 0.72, 0.51, 0.05, 0.02),
+      line('Fraqueza x2 Resistência -30', 0.29, 0.66, 0.45, 0.016),
+      line('Ela se esconde na escuridão das cavernas.', 0.44, 0.71, 0.5, 0.012),
+      line('DLR EN 043/1030', 0.29, 0.73, 0.26, 0.017),
+    ],
+    expect: { name: 'Drowzee', number: '043/1030', edition: 'DLR', hp: 80, stage: 'basic' },
+  },
+  {
+    // Real device frame (metro [OCR] log).
+    label: "Lycanroc JTG 085/159 glued bottom-left metadata \"DNG085/159\"",
+    lines: [
+      rawLine("120", 0.623, 0.278, 0.045, 0.025),
+      rawLine("Lycanroc", 0.375, 0.284, 0.11, 0.022),
+      rawLine("Evolui de Rockrull", 0.373, 0.308, 0.082, 0.012),
+      rawLine("N0745 Pokémon Lob0 Allura 0,8 m Peso 25,0 ka", 0.403, 0.482, 0.209, 0.009),
+      rawLine("Habilldade Revestimento Espinhoso", 0.349, 0.508, 0.296, 0.017),
+      rawLine("Quando você jogar este Pokémon da sua mão para evoluir", 0.339, 0.527, 0.344, 0.016),
+      rawLine("I dos seus Pokémon durante o seu turno, você poderå", 0.336, 0.539, 0.349, 0.016),
+      rawLine("ligar até 2 cartas Energia Espinhosa da sua pilha de descarte", 0.332, 0.552, 0.351, 0.016),
+      rawLine("a este Pokémon.", 0.334, 0.569, 0.099, 0.011),
+      rawLine("40+", 0.669, 0.584, 0.026, 0.015),
+      rawLine("Cravar Presas", 0.444, 0.588, 0.106, 0.015),
+      rawLine("Este ataque causa 40 pontos de dano a mais para cada", 0.338, 0.604, 0.345, 0.016),
+      rawLine("contador de dano no Pokémon Ativo do seu oponente.", 0.339, 0.616, 0.335, 0.015),
+      rawLine("Recub", 0.562, 0.651, 0.021, 0.007),
+      rawLine("Resistincia", 0.431, 0.651, 0.042, 0.008),
+      rawLine("egarras afiactas Obedece", 0.521, 0.674, 0.112, 0.01),
+      rawLine("lealente as", 0.634, 0.673, 0.058, 0.009),
+      rawLine("Lycanrcataca sas pres comseus cainos", 0.494, 0.665, 0.197, 0.01),
+      rawLine("Instruçôes de um", 0.494, 0.684, 0.075, 0.009),
+      rawLine("Treinador em", 0.574, 0.684, 0.058, 0.009),
+      rawLine("quem conia", 0.635, 0.683, 0.054, 0.008),
+      rawLine("1rAME RtAK", 0.481, 0.697, 0.108, 0.007),
+      rawLine("Fraquea", 0.328, 0.653, 0.039, 0.01),
+      rawLine("x2", 0.387, 0.652, 0.019, 0.009),
+      rawLine("tlost. Shiburingur", 0.328, 0.674, 0.065, 0.008),
+      rawLine("DNG085/159 *", 0.33, 0.685, 0.098, 0.011),
+    ],
+    expect: { name: 'Lycanroc', number: '085/159', edition: null, hp: 120 },
+  },
+  {
+    // Real device frame (metro [OCR] log).
+    label: "Cetoddle DRI 064/182 metadata wins over copyright-line noise \"9/075\"",
+    lines: [
+      rawLine("1000", 0.614, 0.26, 0.062, 0.027),
+      rawLine("Cetoddle", 0.361, 0.261, 0.103, 0.021),
+      rawLine("BÁSICo", 0.265, 0.26, 0.062, 0.01),
+      rawLine("N0974 Pokémon Dalea Terresire Altura 12 m Peso 4S.0 ka", 0.351, 0.483, 0.273, 0.007),
+      rawLine("30", 0.665, 0.542, 0.017, 0.016),
+      rawLine("80", 0.663, 0.587, 0.019, 0.016),
+      rawLine("Tapinha", 0.407, 0.539, 0.073, 0.02),
+      rawLine("Pancada Congelada", 0.41, 0.583, 0.183, 0.021),
+      rawLine("Recuo", 0.544, 0.67, 0.023, 0.007),
+      rawLine("Resistência", 0.398, 0.668, 0.049, 0.008),
+      rawLine("Fraqueza x2", 0.283, 0.666, 0.088, 0.01),
+      rawLine("Há uito tempo, deixouooceanoepass", 0.48, 0.686, 0.195, 0.011),
+      rawLine("Ker muie próxima de Walmer", 0.537, 0.708, 0.146, 0.01),
+      rawLine("u viver em terra irme. Esta espécie parece", 0.486, 0.697, 0.201, 0.011),
+      rawLine("fust. su", 0.283, 0.691, 0.03, 0.007),
+      rawLine("DRI 064/182", 0.304, 0.703, 0.074, 0.013),
+      rawLine("9/075 FukemanrtendoCrealuAAE FREAK", 0.401, 0.721, 0.172, 0.007),
+    ],
+    expect: { name: 'Cetoddle', number: '064/182', edition: 'DRI', stage: 'basic' },
+  },
+  {
+    // Real device frame (metro [OCR] log).
+    label: "Cetoddle glued corrupted stage prefix \"DÁSICOCetoddle\"",
+    lines: [
+      rawLine("100", 0.628, 0.293, 0.056, 0.027),
+      rawLine("DÁSICOCetoddle", 0.274, 0.286, 0.201, 0.031),
+      rawLine("N0974 Pokémon lalea Terrestre Altura: 12 m Pes045,0 kg", 0.356, 0.518, 0.279, 0.007),
+      rawLine("30", 0.677, 0.577, 0.016, 0.016),
+      rawLine("Tapinha", 0.413, 0.574, 0.075, 0.021),
+      rawLine("80", 0.674, 0.622, 0.019, 0.017),
+      rawLine("* Pancada Congelada", 0.395, 0.619, 0.207, 0.023),
+      rawLine("Kecus", 0.55, 0.708, 0.026, 0.007),
+      rawLine("Resistência", 0.405, 0.705, 0.049, 0.009),
+      rawLine("Fraqueza x2", 0.286, 0.705, 0.089, 0.01),
+      rawLine("Ha muito tempo, delxau a oceaneepassou", 0.487, 0.724, 0.211, 0.01),
+      rawLine("ser Ita prúxima de Wltet", 0.547, 0.746, 0.148, 0.009),
+      rawLine("aviver em terra tirrie. Fsta especle parece", 0.491, 0.736, 0.208, 0.009),
+      rawLine("IDRI O64/182", 0.289, 0.742, 0.097, 0.013),
+      rawLine("lust. su", 0.289, 0.732, 0.031, 0.007),
+      rawLine("GZS PokemonNrtndafCreatureuAMI IKEAK", 0.406, 0.76, 0.177, 0.006),
+    ],
+    expect: { name: 'Cetoddle', number: '064/182', edition: 'DRI', hp: 100, stage: 'basic' },
+  },
+  {
+    // Real device frame (metro [OCR] log).
+    label: "Darkrai DLR 063/103 no-slash glued metadata \"ODLR o63103\"",
+    lines: [
+      rawLine("120", 0.623, 0.3, 0.05, 0.024),
+      rawLine("Darkrai", 0.392, 0.302, 0.08, 0.02),
+      rawLine("nASICO", 0.3, 0.301, 0.058, 0.012),
+      rawLine("O491 Pakéman Escurdao Total Altuta 1.5 m Psa 50,5 ka", 0.4, 0.503, 0.234, 0.008),
+      rawLine("Revestimento de Sombra", 0.444, 0.546, 0.215, 0.018),
+      rawLine("Procure", 0.336, 0.567, 0.045, 0.013),
+      rawLine("por até 2", 0.384, 0.567, 0.055, 0.013),
+      rawLine("cartas de", 0.443, 0.566, 0.053, 0.013),
+      rawLine("Energla Básica no seu", 0.501, 0.565, 0.138, 0.013),
+      rawLine("baralho", 0.645, 0.565, 0.041, 0.013),
+      rawLine("e", 0.336, 0.58, 0.005, 0.012),
+      rawLine("Jigue-asa", 0.343, 0.579, 0.064, 0.013),
+      rawLine("este Pokémon. Em", 0.409, 0.579, 0.117, 0.013),
+      rawLine("seguida,", 0.532, 0.579, 0.045, 0.012),
+      rawLine("embaralhe o seu", 0.585, 0.578, 0.1, 0.013),
+      rawLine("baralho.", 0.336, 0.591, 0.048, 0.013),
+      rawLine("Cortador. de Escuridão 110", 0.442, 0.611, 0.248, 0.019),
+      rawLine("Hecuo", 0.564, 0.674, 0.021, 0.007),
+      rawLine("Fraqueza x2 Reslstenda", 0.327, 0.669, 0.147, 0.014),
+      rawLine("Pode fazer péssoascalrem em sono proiundoe", 0.483, 0.693, 0.212, 0.008),
+      rawLine("Induzir", 0.479, 0.703, 0.033, 0.009),
+      rawLine("sonhos.Flca ativo em noites de lua nova.", 0.513, 0.702, 0.179, 0.01),
+      rawLine("ODLR o63103", 0.33, 0.705, 0.089, 0.012),
+      rawLine("e7026", 0.433, 0.721, 0.019, 0.007),
+      rawLine("Pokemon/intendoCreuresAME FREAK", 0.453, 0.72, 0.137, 0.008),
+    ],
+    expect: { name: 'Darkrai', number: '063/103', edition: 'DLR', hp: 120, stage: 'basic' },
+  },
+  {
+    // Real device frame (metro [OCR] log).
+    label: "Altaria DLR 082/103 spaced noisy metadata \"J DLRn o82 /103 *\"",
+    lines: [
+      rawLine("110", 0.625, 0.299, 0.042, 0.023),
+      rawLine("Altaria", 0.385, 0.299, 0.068, 0.021),
+      rawLine("ESTÁGIO L", 0.303, 0.297, 0.049, 0.01),
+      rawLine("Evolui de Swablu", 0.375, 0.325, 0.077, 0.011),
+      rawLine("O33A Pokéman Canto Aitura 11m Pesa 206kg", 0.411, 0.502, 0.201, 0.007),
+      rawLine("Hablidade Carona de Algodāo", 0.347, 0.528, 0.248, 0.016),
+      rawLine("Seus Pokémon Básicos em jogo não têm Custo de", 0.33, 0.547, 0.307, 0.014),
+      rawLine("Recuo.", 0.644, 0.547, 0.036, 0.012),
+      rawLine("80", 0.668, 0.582, 0.017, 0.015),
+      rawLine("Asa", 0.439, 0.585, 0.02, 0.014),
+      rawLine("*", 0.606, 0.672, 0.003, 0.009),
+      rawLine("Recuo", 0.558, 0.673, 0.022, 0.007),
+      rawLine("Reséstncia-30", 0.428, 0.671, 0.088, 0.01),
+      rawLine("Fraqueza 4x2", 0.318, 0.673, 0.081, 0.01),
+      rawLine("le", 0.495, 0.694, 0.009, 0.009),
+      rawLine("voagraciosamente pelos céus. Seu canto", 0.505, 0.692, 0.185, 0.01),
+      rawLine("melódico fazcom que voce se sinta em un sonho.", 0.469, 0.702, 0.22, 0.009),
+      rawLine("CusPafm/nendeiestureAME FPLAY", 0.424, 0.72, 0.161, 0.007),
+      rawLine("Wust, Ahushi Furusawa", 0.319, 0.697, 0.09, 0.007),
+      rawLine("J DLRn o82 /103 *", 0.325, 0.707, 0.096, 0.013),
+    ],
+    expect: { name: 'Altaria', number: '082/103', edition: 'DLR', hp: 110, stage: 'stage1' },
+  },
 ];
 
 let failures = 0;
@@ -390,6 +676,73 @@ for (const fixture of fixtures) {
       : `${parsed.name} (sem número — não dispara)`;
     console.log(`ok   ${fixture.label}: ${shown}`);
   }
+}
+
+// Scan tracker behaviour: suppression by physical card (misread total / attack name as
+// title) and the single-frame threshold tuned from the real debug video.
+{
+  const frame = (name, number, opts = {}) => ({
+    name,
+    nameCandidates: opts.nameCandidates ?? [name],
+    nameScore: opts.nameScore ?? 90,
+    number,
+    edition: opts.edition ?? null,
+    hp: null,
+    stage: null,
+    evolveFrom: null,
+    illustrator: null,
+    text: '',
+    hasGeometry: true,
+  });
+
+  const checks = [];
+  const check = (label, condition) => {
+    if (!condition) {
+      failures += 1;
+      console.error(`FAIL tracker: ${label}`);
+    } else {
+      checks.push(`ok   tracker: ${label}`);
+    }
+  };
+
+  // Rotom 034/103 added; next frame OCR reads the total as 034/1030 -> still suppressed.
+  const tracker = new CardScanTracker();
+  const first = tracker.ingest(frame('Rotom', '034/103', { edition: 'DLR' }), 1000);
+  check('first frame triggers', first?.key === 'rotom|34/103');
+  check('misread total suppressed', tracker.ingest(frame('Rotom', '034/1030', { edition: 'DLR' }), 1200) === null);
+  // Still in view later: suppressed while the card remains in frame.
+  check('same card suppressed while in view', tracker.ingest(frame('Rotom', '034/103', { edition: 'DLR' }), 2400) === null);
+  check('same card still suppressed', tracker.ingest(frame('Rotom', '034/103', { edition: 'DLR' }), 3600) === null);
+  // Different OCR title with the same base number while still in view = same physical
+  // card, even after the post-add lockout (e.g. "Kommo-o" then "Martelada" 170).
+  check(
+    'attack-name title suppressed while number stays in view',
+    tracker.ingest(frame('Choque', '034/103', { edition: 'DLR' }), 4800) === null
+  );
+  // A different card swaps in immediately and triggers.
+  const next = tracker.ingest(frame('Sprigatito', '012/103', { edition: 'DLR' }), 5000);
+  check('swapped card triggers immediately', next?.key === 'sprigatito|12/103');
+  // After the card left the view (leaveMs), scanning it again works (adds another copy).
+  const again = tracker.ingest(frame('Rotom', '034/103', { edition: 'DLR' }), 9000);
+  check('card triggers again after leaving view', again?.key === 'rotom|34/103');
+
+  // Different edition with the same base number is NOT treated as the same card.
+  const tracker2 = new CardScanTracker();
+  check('edition A triggers', tracker2.ingest(frame('Pikachu', '057/198', { edition: 'SVI' }), 1000)?.key === 'pikachu|57/198');
+  const otherEdition = tracker2.ingest(frame('Pikachu', '057/198', { edition: 'PAL' }), 1300);
+  check('same number other edition is a different card', otherEdition?.key === 'pikachu|57/198');
+
+  // Single-frame threshold: Sableye real frames score ~64-67, so one frame is not enough
+  // but two consecutive frames trigger.
+  const tracker3 = new CardScanTracker();
+  check('score 65 single frame waits', tracker3.ingest(frame('Sableye', '060/103', { nameScore: 65, edition: 'DLR' }), 1000) === null);
+  const twoFrames = tracker3.ingest(frame('Sableye', '060/103', { nameScore: 65, edition: 'DLR' }), 1150);
+  check('score 65 two frames trigger', twoFrames?.key === 'sableye|60/103');
+  const tracker4 = new CardScanTracker();
+  const strong = tracker4.ingest(frame('Sableye', '060/103', { nameScore: 72, edition: 'DLR' }), 1000);
+  check('score 72 single frame triggers', strong?.key === 'sableye|60/103');
+
+  for (const line of checks) console.log(line);
 }
 
 if (failures > 0) {
