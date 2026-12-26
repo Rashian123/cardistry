@@ -603,3 +603,38 @@ export async function checkCardInTcgdex(
 export function tcgdexPreviewImage(card: TcgdexCard | null | undefined): string | null {
   return tcgdexImageUrl(card?.image, 'low');
 }
+
+/**
+ * Direct TCGdex lookup by set id + localId (used by the on-device visual matcher,
+ * which knows the exact card identity but has no OCR title to search for).
+ * Cached like any other lookup (7 days found / 24h miss).
+ */
+export async function lookupTcgdexSetCard(
+  setId: string,
+  localId: string
+): Promise<TcgdexCard | null> {
+  const key = `tcgdex:visual:${setId}|${localId}`;
+  const cached = await readCache(key).catch(() => null);
+  if (cached && cached.status === 'found') return cached.card;
+  if (cached && cached.status === 'not_found') return null;
+
+  const res = await fetchJson(
+    `/en/sets/${encodeURIComponent(setId)}/${encodeURIComponent(localId)}`
+  );
+  if (res.kind === 'ok') {
+    const card = cardFromSetResponse(res.data, setId);
+    if (card && card.name && card.localId) {
+      const withMyp = { ...card, setMypCode: card.setMypCode ?? tcgdexSetMypCode(setId) ?? null };
+      await writeCache(key, { status: 'found', card: withMyp, cached: false });
+      return withMyp;
+    }
+  }
+  if (res.kind === 'not_found') {
+    await writeCache(key, {
+      status: 'not_found',
+      message: `Card não encontrado: ${setId}/${localId}`,
+      cached: false,
+    });
+  }
+  return null;
+}

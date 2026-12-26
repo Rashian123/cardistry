@@ -34,6 +34,8 @@ export type GabaritoDetection = {
   number: string;
   edition?: string | null;
   nameScore?: number;
+  /** Which detector produced the detection (debug only). */
+  source?: 'ocr' | 'visual';
   /** TCGdex confirmation attached asynchronously, when available. */
   tcgdex?: GabaritoTcgdex | null;
 };

@@ -20,7 +20,8 @@ class CardScannerModule : Module() {
         "onCameraError",
         "onVideoProgress",
         "onVideoEnded",
-        "onVideoError"
+        "onVideoError",
+        "onVisualMatch"
       )
 
       // Whether continuous OCR analysis should run. The camera preview stays live either way.

@@ -28,6 +28,18 @@ export type VideoProgressEvent = { positionMs: number; durationMs: number };
 
 export type VideoEndedEvent = { durationMs?: number };
 
+export type VisualMatch = { label: string; score: number };
+export type VisualResult = {
+  matches: VisualMatch[];
+  detectionScore: number;
+  /** Normalized bounding box [x0, y0, x1, y1] relative to fully upright analyzed image (0..1). */
+  box: [number, number, number, number];
+  /** Frame number for debugging. */
+  frame: number;
+  /** Epoch milliseconds when the frame was analyzed. */
+  timestamp: number;
+};
+
 export type ScannerStatus = {
   ready: boolean;
   started: boolean;
@@ -68,6 +80,8 @@ export type CardScannerProps = {
   onVideoProgress?: (event: { nativeEvent: VideoProgressEvent }) => void;
   onVideoEnded?: (event: { nativeEvent: VideoEndedEvent }) => void;
   onVideoError?: (event: { nativeEvent: ScannerErrorEvent }) => void;
+  /** Native visual matcher emits matches detectionScore and box for every frame. */
+  onVisualMatch?: (event: { nativeEvent: VisualResult }) => void;
 };
 
 export type CardScannerComponent = ComponentType<CardScannerProps & RefAttributes<CardScannerHandle>>;

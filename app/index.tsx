@@ -28,7 +28,15 @@ import {
   isCardScannerAvailable,
   type CardScannerHandle,
   type ScanFrame,
+  type VisualResult,
 } from '@/lib/scanner';
+import {
+  parseVisualLabel,
+  resolveVisualLabel,
+  visualRecognition,
+  VISUAL_FEED_FLOOR,
+  type VisualCardCandidate,
+} from '@/lib/visual';
 
 const CARD_ASPECT_RATIO = 63 / 88;
 
@@ -115,6 +123,7 @@ export default function ScanScreen() {
   const [lastAdded, setLastAdded] = useState<LastAdded | null>(null);
   const popAnim = useRef(new Animated.Value(0)).current;
   const cancelingRef = useRef(false);
+  const visualLogRef = useRef<{ label: string; at: number } | null>(null);
 
   // Debug-video mode: when a video URI is saved in settings, the scanner plays that video
   // instead of the camera and runs the same OCR/scan pipeline on its frames.
@@ -541,6 +550,60 @@ export default function ScanScreen() {
     [processCandidate, tracker]
   );
 
+  /** Handles native visual matcher matches: resolve the label in TCGdex and feed the
+   * same CardScanTracker as OCR, so multi-frame voting and duplicate suppression are
+   * shared across both paths. */
+  const handleVisualMatch = useCallback(
+    async (event: { nativeEvent: VisualResult }) => {
+      if (!autoScanRef.current || busyRef.current !== 'idle') return;
+      const { matches, detectionScore, frame } = event.nativeEvent;
+      if (!Array.isArray(matches) || matches.length === 0) return;
+
+      const sorted = [...matches].sort((a, b) => b.score - a.score);
+      const top = sorted[0];
+      if (!top || top.score < VISUAL_FEED_FLOOR) return;
+      const margin = sorted[1] ? top.score - sorted[1].score : top.score;
+
+      // Log the top match at a low rate (device logcat diagnostics).
+      const now = Date.now();
+      const last = visualLogRef.current;
+      if (!last || last.label !== top.label || now - last.at > 800) {
+        visualLogRef.current = { label: top.label, at: now };
+        console.log(
+          `[VISUAL] frame ${frame} detect=${detectionScore.toFixed(2)} top=${top.label} ${top.score.toFixed(2)}`
+        );
+      }
+
+      // Resolve the best label that exists in TCGdex (matcher returns its top 3).
+      let candidate: VisualCardCandidate | null = null;
+      let matchedScore = top.score;
+      for (const match of sorted.slice(0, 3)) {
+        if (match.score < VISUAL_FEED_FLOOR) break;
+        const parsed = parseVisualLabel(match.label);
+        if (!parsed) continue;
+        const resolved = await resolveVisualLabel(parsed);
+        if (resolved) {
+          candidate = resolved;
+          matchedScore = match.score;
+          break;
+        }
+      }
+      if (!candidate) return;
+      if (!autoScanRef.current || busyRef.current !== 'idle') return;
+
+      const scanCandidate = tracker.ingest(
+        visualRecognition(candidate, matchedScore, margin),
+        Date.now()
+      );
+      if (!scanCandidate) return;
+
+      scanHintRef.current = null;
+      setScanHint(null);
+      void processCandidate(scanCandidate);
+    },
+    [processCandidate, tracker]
+  );
+
   const handleCapture = useCallback(async () => {
     if (busyRef.current !== 'idle') return;
     const scanner = scannerRef.current;
@@ -726,6 +789,7 @@ export default function ScanScreen() {
               torch={videoMode ? false : torch}
               videoUri={videoUri ?? undefined}
               onScanResult={handleScanResult}
+              onVisualMatch={handleVisualMatch}
               onCameraReady={handleCameraReady}
               onCameraError={handleCameraError}
               onVideoProgress={handleVideoProgress}

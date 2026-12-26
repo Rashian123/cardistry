@@ -194,6 +194,7 @@ export const EDITION_ALIASES: Record<string, string> = {
   SVI: 'SV1',
   PAL: 'SV2',
   SWSH: 'SWSHP',
+  '30TH': '30C',
 };
 
 /** Validates/normalizes an edition/set code printed on the card, e.g. "MEP", "SVI", "PR-SM". */

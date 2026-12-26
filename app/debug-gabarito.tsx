@@ -22,7 +22,7 @@ import { parseCardLines } from '@/lib/ocr';
 import { numberBase } from '@/lib/gabarito';
 import { normalizeEditionCode } from '@/lib/card-number';
 import { normalizeKey } from '@/lib/card-number';
-import { CardScanTracker } from '@/lib/scan-engine';
+import { CardScanTracker, type ScanCandidate } from '@/lib/scan-engine';
 import { checkCardInTcgdex } from '@/lib/tcgdex';
 import {
   getCardScannerView,
@@ -30,7 +30,15 @@ import {
   pickVideoFile,
   type CardScannerHandle,
   type ScanFrame,
+  type VisualResult,
 } from '@/lib/scanner';
+import {
+  parseVisualLabel,
+  resolveVisualLabel,
+  visualRecognition,
+  VISUAL_FEED_FLOOR,
+  type VisualCardCandidate,
+} from '@/lib/visual';
 
 // Gabarito bundled from test/gabarito_example.json (copy it here when the video/gabarito
 // changes: `cp test/gabarito_example.json app/assets/gabarito_example.json`).
@@ -50,7 +58,7 @@ function formatClock(ms: number): string {
 function describeDetection(detection: GabaritoDetection): string {
   const parts = [detection.name, detection.number];
   if (detection.edition) parts.push(detection.edition);
-  const base = parts.filter(Boolean).join(' ');
+  const base = `${parts.filter(Boolean).join(' ')}${detection.source === 'visual' ? ' [visual]' : ''}`;
   if (detection.tcgdex?.status === 'found') {
     const card = [detection.tcgdex.cardName, detection.tcgdex.setCode, detection.tcgdex.localId]
       .filter(Boolean)
@@ -79,6 +87,7 @@ export default function DebugGabaritoScreen() {
   const [report, setReport] = useState<GabaritoResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
+  const [visualStatus, setVisualStatus] = useState<string | null>(null);
 
   const autoRepeatRef = useRef(true);
   const trackerRef = useRef(new CardScanTracker());
@@ -90,6 +99,7 @@ export default function DebugGabaritoScreen() {
   const runIdRef = useRef(0);
   const attemptRef = useRef(0);
   const repeatTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const visualLogRef = useRef<{ text: string; at: number } | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -130,6 +140,8 @@ export default function DebugGabaritoScreen() {
     pendingRef.current = [];
     positionRef.current = 0;
     lastSecondRef.current = -1;
+    visualLogRef.current = null;
+    setVisualStatus(null);
     setDetections([]);
     setReport(null);
     setPositionMs(0);
@@ -165,18 +177,9 @@ export default function DebugGabaritoScreen() {
     setPhase('error');
   }, []);
 
-  const handleScanResult = useCallback((event: { nativeEvent: ScanFrame }) => {
-    const frame = event?.nativeEvent;
-    if (!frame || !Array.isArray(frame.lines) || frame.lines.length === 0) return;
+  /** Records a tracker-triggered card (OCR or visual) and attaches its TCGdex confirmation. */
+  const recordCandidate = useCallback((candidate: ScanCandidate, source: 'ocr' | 'visual') => {
     const runId = runIdRef.current;
-    framesRef.current.push({ t: positionRef.current, lines: frame.lines });
-
-    const parsed = parseCardLines(frame.lines);
-    // Use the video position as the tracker clock: the video plays at 1x real time and the
-    // progress tick keeps it aligned with playback, mirroring the camera's wall-clock behavior.
-    const candidate = trackerRef.current.ingest(parsed, positionRef.current);
-    if (!candidate) return;
-
     const detection: GabaritoDetection = {
       at: Date.now(),
       positionMs: positionRef.current,
@@ -184,6 +187,7 @@ export default function DebugGabaritoScreen() {
       number: candidate.number,
       edition: candidate.edition ?? null,
       nameScore: candidate.nameScore,
+      source,
       tcgdex: null,
     };
     detectionsRef.current.push(detection);
@@ -218,9 +222,72 @@ export default function DebugGabaritoScreen() {
     pendingRef.current.push(task);
   }, []);
 
+  const handleScanResult = useCallback((event: { nativeEvent: ScanFrame }) => {
+    const frame = event?.nativeEvent;
+    if (!frame || !Array.isArray(frame.lines) || frame.lines.length === 0) return;
+    framesRef.current.push({ t: positionRef.current, lines: frame.lines });
+
+    const parsed = parseCardLines(frame.lines);
+    // Use the video position as the tracker clock: the video plays at 1x real time and the
+    // progress tick keeps it aligned with playback, mirroring the camera's wall-clock behavior.
+    const candidate = trackerRef.current.ingest(parsed, positionRef.current);
+    if (!candidate) return;
+    recordCandidate(candidate, 'ocr');
+  }, [recordCandidate]);
+
+  /** Handles native visual matcher results: resolves the label in TCGdex and feeds the same
+   * CardScanTracker as OCR, so multi-frame voting and suppression are shared. */
+  const handleVisualMatch = useCallback(
+    async (event: { nativeEvent: VisualResult }) => {
+      const { matches, detectionScore, frame } = event.nativeEvent;
+      if (!Array.isArray(matches) || matches.length === 0) return;
+      const sorted = [...matches].sort((a, b) => b.score - a.score);
+      const top = sorted[0];
+      if (!top) return;
+      const margin = sorted[1] ? top.score - sorted[1].score : top.score;
+
+      const now = Date.now();
+      const text = `${top.label} ${top.score.toFixed(2)} (det ${detectionScore.toFixed(2)})`;
+      const last = visualLogRef.current;
+      if (!last || last.text !== text || now - last.at > 800) {
+        visualLogRef.current = { text, at: now };
+        console.log(`[GABARITO VISUAL] frame ${frame} ${text}`);
+        setVisualStatus(`visual: ${text}`);
+      }
+      if (top.score < VISUAL_FEED_FLOOR) return;
+
+      let resolved: VisualCardCandidate | null = null;
+      let matchedScore = top.score;
+      for (const match of sorted.slice(0, 3)) {
+        if (match.score < VISUAL_FEED_FLOOR) break;
+        const parsed = parseVisualLabel(match.label);
+        if (!parsed) continue;
+        const candidate = await resolveVisualLabel(parsed);
+        if (candidate) {
+          resolved = candidate;
+          matchedScore = match.score;
+          break;
+        }
+      }
+      if (!resolved) return;
+
+      const candidate = trackerRef.current.ingest(
+        visualRecognition(resolved, matchedScore, margin),
+        positionRef.current
+      );
+      if (!candidate) return;
+      recordCandidate(candidate, 'visual');
+    },
+    [recordCandidate]
+  );
+
   const handleVideoEnded = useCallback(async () => {
     const runId = runIdRef.current;
     setPhase('checking');
+    // Visual inference takes ~0.7s per frame; give the last frames of the video time to
+    // finish and feed the tracker before comparing against the gabarito.
+    await new Promise((resolve) => setTimeout(resolve, 1400));
+    if (runId !== runIdRef.current) return;
     await Promise.allSettled(pendingRef.current);
     if (runId !== runIdRef.current) return;
 
@@ -380,6 +447,7 @@ export default function DebugGabaritoScreen() {
             torch={false}
             videoUri={videoUri}
             onScanResult={handleScanResult}
+            onVisualMatch={handleVisualMatch}
             onCameraReady={handleCameraReady}
             onVideoProgress={handleVideoProgress}
             onVideoEnded={handleVideoEnded}
@@ -453,8 +521,8 @@ export default function DebugGabaritoScreen() {
         ) : (
           <Text style={styles.hint}>
             {phase === 'waiting-video'
-              ? 'O vídeo toca em tempo real (1x) e o OCR amostra quadros no mesmo ritmo/recortes da câmera (descartando quadros enquanto está ocupado), passando pelo mesmo parser/tracker/TCGdex do scan. A comparação é por identidade da carta (número base + set/nome), então nomes em EN/PT e totais lidos errado ainda contam como a mesma carta.'
-              : `Cartas detectadas: ${detections.length}`}
+              ? 'O vídeo toca em tempo real (1x) e OCR + matcher visual amostram quadros no mesmo ritmo da câmera, passando pelo mesmo tracker/TCGdex do scan. A comparação é por identidade da carta (número base + set/nome), então nomes em EN/PT e totais lidos errado ainda contam como a mesma carta.'
+              : `Cartas detectadas: ${detections.length}${visualStatus ? ` · ${visualStatus}` : ''}`}
           </Text>
         )}
 

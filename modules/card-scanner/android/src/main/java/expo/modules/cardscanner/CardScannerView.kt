@@ -14,6 +14,7 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.util.Size
@@ -52,6 +53,8 @@ import expo.modules.kotlin.views.ExpoView
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Native camera preview + on-device OCR view.
@@ -72,6 +75,7 @@ class CardScannerView(
   private val onVideoProgress by EventDispatcher<Map<String, Any>>()
   private val onVideoEnded by EventDispatcher<Map<String, Any>>()
   private val onVideoError by EventDispatcher<Map<String, Any>>()
+  private val onVisualMatch by EventDispatcher<Map<String, Any>>()
 
   private val mainExecutor: Executor = ContextCompat.getMainExecutor(context)
   // Single background thread for bitmap conversion/rotation/upscaling and OCR callbacks so the
@@ -79,6 +83,8 @@ class CardScannerView(
   private val analysisExecutor = Executors.newSingleThreadExecutor()
   // Dedicated thread for video frame decoding (MediaMetadataRetriever is not thread-safe).
   private val videoDecodeExecutor = Executors.newSingleThreadExecutor()
+  // Dedicated thread for the on-device visual card matcher (TFLite inferencing).
+  private val visualExecutor = Executors.newSingleThreadExecutor()
   private val recognizer: TextRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
   private val previewView = PreviewView(context).apply {
@@ -164,7 +170,16 @@ class CardScannerView(
 
   @Volatile
   private var analyzing = false
+
+  // Visual matcher state (initialized lazily on visualExecutor so the UI thread never blocks
+  // loading the ~29 MB of TFLite models).
+  @Volatile
+  private var visualReady = false
+  private val visualBusy = AtomicBoolean(false)
+  private var visualMatcher: VisualCardMatcher? = null
+  private var visualFrames = 0
   private var lastAnalysisStartedAt = 0L
+  private var lastVisualFrameStartedAt = 0L
   private var cameraStarted = false
   private var cameraReady = false
   private var binding = false
@@ -212,6 +227,17 @@ class CardScannerView(
       videoContainer,
       ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     )
+    visualExecutor.execute {
+      if (cleanedUp) return@execute
+      try {
+        val started = SystemClock.elapsedRealtime()
+        visualMatcher = VisualCardMatcher(context)
+        visualReady = true
+        Log.i(TAG, "Visual matcher ready in ${SystemClock.elapsedRealtime() - started}ms")
+      } catch (e: Exception) {
+        Log.e(TAG, "Could not load visual matcher models: ${e.message}", e)
+      }
+    }
   }
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -483,6 +509,31 @@ class CardScannerView(
       recognizer.close()
     } catch (_: Exception) {
     }
+    visualReady = false
+    visualExecutor.execute {
+      try {
+        visualMatcher?.close()
+      } catch (_: Exception) {
+      }
+      visualMatcher = null
+    }
+  }
+
+  /**
+   * Ref-counted wrapper around the upright frame bitmap. Both the OCR pipeline and the visual
+   * matcher hold a reference; the bitmap is recycled only when both are done with it.
+   */
+  private class FrameHolder(val bitmap: Bitmap) {
+    private val refs = AtomicInteger(2)
+
+    fun release() {
+      if (refs.decrementAndGet() <= 0) {
+        try {
+          if (!bitmap.isRecycled) bitmap.recycle()
+        } catch (_: Exception) {
+        }
+      }
+    }
   }
 
   private fun startCamera() {
@@ -740,12 +791,15 @@ class CardScannerView(
         imageProxy.close()
         return
       }
-      if (analyzing) {
-        imageProxy.close()
-        return
-      }
       val now = SystemClock.elapsedRealtime()
-      if (now - lastAnalysisStartedAt < MIN_ANALYSIS_INTERVAL_MS) {
+      val wantsOcr = !analyzing && now - lastAnalysisStartedAt >= MIN_ANALYSIS_INTERVAL_MS
+      // The visual matcher runs on its own cadence: while OCR is busy with a frame it
+      // still gets fresh frames (~4/s) so each card gets several votes instead of one.
+      val wantsVisual =
+        visualReady &&
+          !visualBusy.get() &&
+          now - lastVisualFrameStartedAt >= VISUAL_SAMPLE_INTERVAL_MS
+      if (!wantsOcr && !wantsVisual) {
         imageProxy.close()
         return
       }
@@ -755,16 +809,23 @@ class CardScannerView(
         return
       }
 
-      analyzing = true
-      lastAnalysisStartedAt = now
-
       val rotationDegrees = imageProxy.imageInfo.rotationDegrees
-      val isRotated = rotationDegrees == 90 || rotationDegrees == 270
-      val effectiveWidth = if (isRotated) imageProxy.height else imageProxy.width
-      val effectiveHeight = if (isRotated) imageProxy.width else imageProxy.height
+      if (wantsOcr) {
+        analyzing = true
+        lastAnalysisStartedAt = now
 
-      analysisExecutor.execute {
-        processFrame(imageProxy, rotationDegrees, effectiveWidth, effectiveHeight)
+        val isRotated = rotationDegrees == 90 || rotationDegrees == 270
+        val effectiveWidth = if (isRotated) imageProxy.height else imageProxy.width
+        val effectiveHeight = if (isRotated) imageProxy.width else imageProxy.height
+
+        analysisExecutor.execute {
+          processFrame(imageProxy, rotationDegrees, effectiveWidth, effectiveHeight)
+        }
+      } else {
+        lastVisualFrameStartedAt = now
+        analysisExecutor.execute {
+          processVisualOnlyFrame(imageProxy, rotationDegrees)
+        }
       }
     } catch (e: Exception) {
       Log.e(TAG, "Frame analysis failed", e)
@@ -831,6 +892,40 @@ class CardScannerView(
     runOcrOnUpright(upright, width, height)
   }
 
+  /** Converts a camera frame only for the visual matcher (OCR is busy with another frame). */
+  private fun processVisualOnlyFrame(imageProxy: ImageProxy, rotationDegrees: Int) {
+    val rawBitmap: Bitmap = try {
+      imageProxy.toBitmap()
+    } catch (e: Exception) {
+      Log.w(TAG, "Could not convert visual frame: ${e.message}")
+      return
+    } finally {
+      try {
+        imageProxy.close()
+      } catch (_: Exception) {
+      }
+    }
+    val upright = try {
+      if (rotationDegrees == 0) rawBitmap else rotateBitmap(rawBitmap, rotationDegrees)
+    } catch (e: Exception) {
+      Log.w(TAG, "Could not rotate visual frame: ${e.message}")
+      rawBitmap.recycle()
+      return
+    }
+    runVisualOnly(upright)
+  }
+
+  /** Hands an upright bitmap only to the visual matcher (no OCR passes). */
+  private fun runVisualOnly(upright: Bitmap) {
+    if (cleanedUp || (!active && capturePromise == null)) {
+      upright.recycle()
+      return
+    }
+    val holder = FrameHolder(upright)
+    submitVisual(holder)
+    holder.release()
+  }
+
   /**
    * Runs the primary + metadata-crop OCR on an upright bitmap. Shared by the camera path and
    * the debug-video path so both produce identical onScanResult payloads and OCR passes.
@@ -845,11 +940,15 @@ class CardScannerView(
       finishFrame()
       return
     }
+    // Hand the same upright frame to the visual matcher in parallel (own thread). It holds
+    // one reference to the bitmap; the OCR paths below release the other reference.
+    val holder = FrameHolder(upright)
+    submitVisual(holder)
     val inputImage = InputImage.fromBitmap(upright, 0)
     recognizer.process(inputImage)
       .addOnSuccessListener(analysisExecutor) { result ->
         if (cleanedUp || !sessionActive()) {
-          upright.recycle()
+          holder.release()
           finishFrame()
           mainExecutor.execute {
             rejectCapture("E_CAMERA_STOPPED", "A leitura foi encerrada.")
@@ -861,23 +960,81 @@ class CardScannerView(
         // run the exact same OCR passes.
         if (hasMetadataSlashNumber(result, upright.width, upright.height)) {
           deliverResult(result, null, null, width, height)
-          upright.recycle()
+          holder.release()
           finishFrame()
         } else {
           // The tiny bottom-left metadata line (set code + collector number) is often missed
           // or misread at full-frame resolution. Run a second OCR pass on an upscaled crop of
           // that band and merge its lines (mapped back to full-frame coordinates).
-          runMetadataPass(upright, result, width, height)
+          runMetadataPass(upright, holder, result, width, height)
         }
       }
       .addOnFailureListener(analysisExecutor) { error ->
         Log.w(TAG, "OCR failed: ${error.message}")
-        upright.recycle()
+        holder.release()
         finishFrame()
         mainExecutor.execute {
           rejectCapture("E_OCR_FAILED", "Falha ao ler a imagem. Tente novamente.")
         }
       }
+  }
+
+  /**
+   * Runs the on-device visual matcher on the frame when its thread is free; otherwise drops
+   * this frame (like CameraX KEEP_ONLY_LATEST) and releases the visual reference immediately.
+   */
+  private fun submitVisual(holder: FrameHolder) {
+    if (cleanedUp || !visualReady || !visualBusy.compareAndSet(false, true)) {
+      holder.release()
+      return
+    }
+    val source = holder.bitmap
+    val width = source.width
+    val height = source.height
+    val timestamp = System.currentTimeMillis()
+    try {
+      visualExecutor.execute {
+        var result: VisualCardMatcher.VisualResult? = null
+        try {
+          val matcher = visualMatcher
+          if (matcher != null && !cleanedUp && !source.isRecycled) {
+            val inferStartedAt = SystemClock.elapsedRealtime()
+            result = matcher.detectAndMatch(source)
+            Log.d(
+              TAG,
+              "Visual infer ${SystemClock.elapsedRealtime() - inferStartedAt}ms ${source.width}x${source.height} -> ${result?.matches?.firstOrNull()?.let { "${it.label}:${it.score}" } ?: "none"}"
+            )
+          }
+        } catch (e: Exception) {
+          Log.w(TAG, "Visual match failed: ${e.message}")
+        } finally {
+          holder.release()
+          visualBusy.set(false)
+        }
+        if (result == null) return@execute
+        visualFrames += 1
+        val payload = mapOf<String, Any>(
+          "matches" to result.matches.map { mapOf("label" to it.label, "score" to it.score.toDouble()) },
+          "detectionScore" to result.detectionScore.toDouble(),
+          "box" to result.box.map { it.toDouble() },
+          "width" to width,
+          "height" to height,
+          "frame" to visualFrames,
+          "timestamp" to timestamp
+        )
+        mainExecutor.execute {
+          if (cleanedUp || !sessionActive()) return@execute
+          try {
+            onVisualMatch(payload)
+          } catch (_: Exception) {
+          }
+        }
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "Could not schedule visual match: ${e.message}")
+      holder.release()
+      visualBusy.set(false)
+    }
   }
 
   private fun sessionActive(): Boolean = cameraStarted || (videoUri != null && videoSessionActive)
@@ -931,6 +1088,7 @@ class CardScannerView(
 
   private fun runMetadataPass(
     upright: Bitmap,
+    holder: FrameHolder,
     primary: Text,
     width: Int,
     height: Int
@@ -961,7 +1119,7 @@ class CardScannerView(
 
     if (crop == null) {
       deliverResult(primary, null, null, width, height)
-      upright.recycle()
+      holder.release()
       finishFrame()
       return
     }
@@ -977,7 +1135,7 @@ class CardScannerView(
         }
         if (cleanedUp || !sessionActive()) {
           crop.recycle()
-          upright.recycle()
+          holder.release()
           finishFrame()
           mainExecutor.execute {
             rejectCapture("E_CAMERA_STOPPED", "A leitura foi encerrada.")
@@ -986,14 +1144,14 @@ class CardScannerView(
         }
         deliverResult(primary, metaResult, mapping, width, height)
         crop.recycle()
-        upright.recycle()
+        holder.release()
         finishFrame()
       }
       .addOnFailureListener(analysisExecutor) { error ->
         Log.w(TAG, "Metadata OCR failed: ${error.message}")
         deliverResult(primary, null, null, width, height)
         crop.recycle()
-        upright.recycle()
+        holder.release()
         finishFrame()
       }
   }
@@ -1429,17 +1587,33 @@ class CardScannerView(
     // STRATEGY_KEEP_ONLY_LATEST + ImageAnalysis: no backpressure on the smooth video preview,
     // frames dropped while OCR is busy or inactive, 120 ms minimum between OCR starts.
     val wantsFrame = active || capturePromise != null
-    if (!wantsFrame || analyzing || videoDecodeBusy) return
+    if (!wantsFrame || videoDecodeBusy) return
     val now = SystemClock.elapsedRealtime()
-    if (now - lastAnalysisStartedAt < MIN_ANALYSIS_INTERVAL_MS) return
+    val wantsOcr = !analyzing && now - lastAnalysisStartedAt >= MIN_ANALYSIS_INTERVAL_MS
+    // Decode extra frames for the visual matcher while OCR is busy so each card in the
+    // video gets several visual votes instead of a single one.
+    val wantsVisual =
+      visualReady &&
+        !visualBusy.get() &&
+        now - lastVisualFrameStartedAt >= VISUAL_SAMPLE_INTERVAL_MS
+    if (!wantsOcr && !wantsVisual) return
+    val forOcr = wantsOcr
+    if (forOcr) lastAnalysisStartedAt = now else lastVisualFrameStartedAt = now
     videoDecodeBusy = true
     val generation = videoGeneration
     videoDecodeExecutor.execute {
+      val decodeStartedAt = SystemClock.elapsedRealtime()
       val frame: Bitmap? = try {
-        retriever.getFrameAtTime(pos * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+        decodeVideoFrame(retriever, pos, forOcr)
       } catch (e: Exception) {
         Log.w(TAG, "Video frame decode failed at ${pos}ms: ${e.message}")
         null
+      }
+      if (frame != null) {
+        Log.d(
+          TAG,
+          "Video decode ${if (forOcr) "ocr" else "visual"}: ${SystemClock.elapsedRealtime() - decodeStartedAt}ms ${frame.width}x${frame.height} at ${pos}ms"
+        )
       }
       mainExecutor.execute {
         if (generation != videoGeneration || cleanedUp || videoUri == null) {
@@ -1468,16 +1642,35 @@ class CardScannerView(
           return@execute
         }
         videoDecodeBusy = false
-        if (analyzing || (!active && capturePromise == null) || videoPaused || videoEnded) {
+        if ((!active && capturePromise == null) || videoPaused || videoEnded) {
           upright.recycle()
           return@execute
         }
-        analyzedFrames += 1
-        analyzing = true
-        lastAnalysisStartedAt = SystemClock.elapsedRealtime()
-        runOcrOnUpright(upright, upright.width, upright.height)
+        if (forOcr && !analyzing) {
+          analyzedFrames += 1
+          analyzing = true
+          lastAnalysisStartedAt = SystemClock.elapsedRealtime()
+          runOcrOnUpright(upright, upright.width, upright.height)
+        } else {
+          runVisualOnly(upright)
+        }
       }
     }
+  }
+
+  /**
+   * Decodes one full-resolution video frame. Scaled decoding did not save meaningful decode
+   * time (the source H.264 stream still decodes at full resolution first), and the sharper
+   * full-resolution bitmap gives better card-quad crops for the visual embedder, especially
+   * on holo/angled cards.
+   */
+  private fun decodeVideoFrame(
+    retriever: MediaMetadataRetriever,
+    posMs: Long,
+    forOcr: Boolean
+  ): Bitmap? {
+    val us = posMs * 1000L
+    return retriever.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST)
   }
 
   private fun emitVideoProgress(positionMs: Long) {
@@ -1558,6 +1751,8 @@ class CardScannerView(
   companion object {
     private const val TAG = "CardScanner"
     private const val MIN_ANALYSIS_INTERVAL_MS = 120L
+    private const val VISUAL_SAMPLE_INTERVAL_MS = 80L
+    private const val VISUAL_FRAME_LONG_EDGE = 960
     private const val VIDEO_TICK_MS = 120L
     private const val CAPTURE_TIMEOUT_MS = 8000L
     private const val WATCHDOG_TIMEOUT_MS = 12000L
