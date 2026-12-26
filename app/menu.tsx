@@ -1,9 +1,12 @@
+import { useEffect, useState } from 'react';
 import { useRouter } from 'expo-router';
 import { Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MYP_CARDS_URL } from '@/lib/prices';
+import { getSetting, setSetting } from '@/lib/db';
+import { useTheme, type ThemePreference } from '@/lib/theme';
 
-const MENU_ITEMS = [
+const BASE_ITEMS = [
   {
     route: '/manual' as const,
     title: 'Adicionar manualmente',
@@ -17,6 +20,12 @@ const MENU_ITEMS = [
     badge: '▦',
   },
   {
+    route: '/collections' as const,
+    title: 'Coleções',
+    description: 'Crie e organize coleções de cartas.',
+    badge: '📁',
+  },
+  {
     route: '/search' as const,
     title: 'Buscar carta',
     description: 'Procure pelo nome completo ou por set + número (ex.: MEP 098).',
@@ -28,6 +37,9 @@ const MENU_ITEMS = [
     description: 'Veja quantas chamadas/minuto o app está usando e salve seu token pessoal (60/min).',
     badge: '🔑',
   },
+];
+
+const DEBUG_ITEMS = [
   {
     route: '/debug-video' as const,
     title: 'Vídeo de teste (debug)',
@@ -45,58 +57,93 @@ const MENU_ITEMS = [
 export default function MenuScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { colors, preference, setPreference } = useTheme();
+  const [creditTaps, setCreditTaps] = useState(0);
+  const [debugUnlocked, setDebugUnlocked] = useState(false);
+
+  useEffect(() => {
+    getSetting('debugUnlocked').then((v) => setDebugUnlocked(v === '1')).catch(() => {});
+  }, [creditTaps]);
+
+  const showDebug = creditTaps >= 5 || debugUnlocked;
+
+  const cycleTheme = () => {
+    const order: ThemePreference[] = ['system', 'light', 'dark'];
+    const idx = order.indexOf(preference);
+    setPreference(order[(idx + 1) % order.length]);
+  };
+  const themeLabel = preference === 'system' ? 'Sistema' : preference === 'light' ? 'Claro' : 'Escuro';
+
+  const items = showDebug ? [...BASE_ITEMS, ...DEBUG_ITEMS] : BASE_ITEMS;
+
+  const handleCreditTap = async () => {
+    const next = creditTaps + 1;
+    setCreditTaps(next);
+    if (next >= 5) {
+      await setSetting('debugUnlocked', '1').catch(() => {});
+      setDebugUnlocked(true);
+    }
+  };
 
   return (
     <ScrollView
-      style={styles.container}
+      style={[styles.container, { backgroundColor: colors.background }]}
       contentContainerStyle={[styles.content, { paddingBottom: Math.max(insets.bottom, 16) + 24 }]}
     >
-      <Text style={styles.brand}>Cardistry</Text>
-      <Text style={styles.subtitle}>Escaneie cartas Pokémon e acompanhe os preços em reais.</Text>
+      <Text style={[styles.brand, { color: colors.text }]}>Cardistry</Text>
+      <Text style={[styles.subtitle, { color: colors.muted }]}>
+        Escaneie cartas Pokémon e acompanhe os preços em reais.
+      </Text>
 
       <View style={styles.list}>
-        {MENU_ITEMS.map((item) => (
+        {items.map((item) => (
           <TouchableOpacity
             key={item.route}
-            style={styles.item}
+            style={[styles.item, { backgroundColor: colors.surface, borderColor: colors.border }]}
             activeOpacity={0.75}
             onPress={() => router.push(item.route)}
           >
-            <View style={styles.badge}>
-              <Text style={styles.badgeText}>{item.badge}</Text>
+            <View style={[styles.badge, { backgroundColor: colors.surface }]}>
+              <Text style={[styles.badgeText, { color: colors.primary }]}>{item.badge}</Text>
             </View>
             <View style={styles.itemInfo}>
-              <Text style={styles.itemTitle}>{item.title}</Text>
-              <Text style={styles.itemDescription}>{item.description}</Text>
+              <Text style={[styles.itemTitle, { color: colors.text }]}>{item.title}</Text>
+              <Text style={[styles.itemDescription, { color: colors.muted }]}>{item.description}</Text>
             </View>
-            <Text style={styles.chevron}>›</Text>
+            <Text style={[styles.chevron, { color: colors.muted }]}>›</Text>
           </TouchableOpacity>
         ))}
       </View>
 
-      <Text style={styles.attribution}>
+      <TouchableOpacity style={[styles.themeRow, { backgroundColor: colors.surface, borderColor: colors.border }]} onPress={cycleTheme}>
+        <Text style={[styles.themeLabel, { color: colors.text }]}>Tema</Text>
+        <Text style={[styles.themeValue, { color: colors.primary }]}>{themeLabel}</Text>
+      </TouchableOpacity>
+
+      <Text style={[styles.attribution, { color: colors.muted }]}>
         Preços por{' '}
-        <Text style={styles.link} onPress={() => Linking.openURL(MYP_CARDS_URL)}>
+        <Text style={[styles.link, { color: colors.primary }]} onPress={() => Linking.openURL(MYP_CARDS_URL)}>
           MYP Cards
         </Text>
       </Text>
+      <TouchableOpacity onPress={() => { void handleCreditTap(); }} activeOpacity={0.7}>
+        <Text style={[styles.credit, { color: colors.muted }]}>Feito por Russian Mota (2026)</Text>
+      </TouchableOpacity>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#fff' },
+  container: { flex: 1 },
   content: { padding: 20 },
-  brand: { fontSize: 30, fontWeight: '800', color: '#212529' },
-  subtitle: { fontSize: 15, color: '#6c757d', marginTop: 6, marginBottom: 24, lineHeight: 21 },
+  brand: { fontSize: 30, fontWeight: '800' },
+  subtitle: { fontSize: 15, marginTop: 6, marginBottom: 24, lineHeight: 21 },
   list: { gap: 12 },
   item: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 14,
-    backgroundColor: '#f8f9fa',
     borderWidth: 1,
-    borderColor: '#e9ecef',
     borderRadius: 14,
     padding: 16,
   },
@@ -104,15 +151,26 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: '#fdecee',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  badgeText: { fontSize: 20, fontWeight: '700', color: '#E63946' },
+  badgeText: { fontSize: 20, fontWeight: '700' },
   itemInfo: { flex: 1 },
-  itemTitle: { fontSize: 17, fontWeight: '700', color: '#212529' },
-  itemDescription: { fontSize: 13, color: '#6c757d', marginTop: 4, lineHeight: 18 },
-  chevron: { fontSize: 28, color: '#adb5bd', fontWeight: '300', marginLeft: 2 },
-  attribution: { marginTop: 32, textAlign: 'center', color: '#adb5bd', fontSize: 12 },
-  link: { color: '#E63946', textDecorationLine: 'underline' },
+  itemTitle: { fontSize: 17, fontWeight: '700' },
+  itemDescription: { fontSize: 13, marginTop: 4, lineHeight: 18 },
+  chevron: { fontSize: 28, fontWeight: '300', marginLeft: 2 },
+  attribution: { marginTop: 32, textAlign: 'center', fontSize: 12 },
+  link: { textDecorationLine: 'underline' },
+  credit: { textAlign: 'center', fontSize: 11, marginTop: 4 },
+  themeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 16,
+    marginBottom: 8,
+  },
+  themeLabel: { fontSize: 17, fontWeight: '700' },
+  themeValue: { fontSize: 15, fontWeight: '700' },
 });

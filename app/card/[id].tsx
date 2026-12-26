@@ -11,8 +11,9 @@ import {
   View,
   TouchableOpacity,
   Alert,
+  Modal,
 } from 'react-native';
-import { getCard, deleteCard, type Card } from '@/lib/db';
+import { getCard, deleteCard, getCollections, setCardCollection, type Card, type Collection } from '@/lib/db';
 import { persistPriceResult, subscribePriceUpdates } from '@/lib/price-updates';
 import { fetchPrice, MYP_CARDS_URL } from '@/lib/prices';
 
@@ -28,11 +29,15 @@ export default function CardDetailScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [collections, setCollections] = useState<Collection[]>([]);
+  const [collectionModal, setCollectionModal] = useState(false);
 
   const loadCard = useCallback(async () => {
     if (!id) return;
     const data = await getCard(id);
     setCard(data);
+    const cols = await getCollections();
+    setCollections(cols);
     setLoading(false);
   }, [id]);
 
@@ -122,6 +127,7 @@ export default function CardDetailScreen() {
   const updatedAt = card.priceUpdatedAt ? new Date(card.priceUpdatedAt) : null;
 
   return (
+    <>
     <ScrollView style={styles.container}>
       <View style={styles.header}>
         {card.image ? (
@@ -187,10 +193,56 @@ export default function CardDetailScreen() {
         </Text>
       </Text>
 
+      <View style={styles.section}>
+        <Text style={styles.label}>Coleção</Text>
+        <TouchableOpacity style={styles.collectionButton} onPress={() => setCollectionModal(true)}>
+          <Text style={styles.collectionButtonText}>
+            {card.collectionId
+              ? collections.find((c) => c.id === card.collectionId)?.name || 'Coleção'
+              : 'Sem coleção'}
+          </Text>
+          <Text style={styles.chevron}>›</Text>
+        </TouchableOpacity>
+      </View>
+
       <TouchableOpacity style={styles.deleteButton} onPress={handleDelete}>
         <Text style={styles.deleteText}>Remover da Coleção</Text>
       </TouchableOpacity>
     </ScrollView>
+    <Modal visible={collectionModal} transparent animationType="fade" onRequestClose={() => setCollectionModal(false)}>
+      <View style={styles.modalOverlay}>
+        <View style={styles.modalCard}>
+          <Text style={styles.modalTitle}>Mover para coleção</Text>
+          <TouchableOpacity
+            style={styles.modalItem}
+            onPress={async () => {
+              if (id) await setCardCollection(id, null);
+              await loadCard();
+              setCollectionModal(false);
+            }}
+          >
+            <Text style={styles.modalItemText}>Sem coleção</Text>
+          </TouchableOpacity>
+          {collections.map((c) => (
+            <TouchableOpacity
+              key={c.id}
+              style={styles.modalItem}
+              onPress={async () => {
+                if (id) await setCardCollection(id, c.id);
+                await loadCard();
+                setCollectionModal(false);
+              }}
+            >
+              <Text style={styles.modalItemText}>{c.name}</Text>
+            </TouchableOpacity>
+          ))}
+          <TouchableOpacity style={styles.modalCancel} onPress={() => setCollectionModal(false)}>
+            <Text style={styles.modalCancelText}>Cancelar</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </Modal>
+    </>
   );
 }
 
@@ -246,4 +298,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   deleteText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
+  collectionButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: '#dee2e6',
+    borderRadius: 8,
+  },
+  collectionButtonText: { fontSize: 16, color: '#212529' },
+  chevron: { fontSize: 22, color: '#adb5bd' },
+  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', alignItems: 'center', justifyContent: 'center', padding: 24 },
+  modalCard: { width: '100%', backgroundColor: '#fff', borderRadius: 16, padding: 16, gap: 8 },
+  modalTitle: { fontSize: 18, fontWeight: '700', marginBottom: 8 },
+  modalItem: { paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#e9ecef' },
+  modalItemText: { fontSize: 16 },
+  modalCancel: { paddingVertical: 12, alignItems: 'center' },
+  modalCancelText: { color: '#E63946', fontWeight: '700' },
 });

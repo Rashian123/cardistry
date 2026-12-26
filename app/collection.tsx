@@ -8,8 +8,9 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { useFocusEffect, useRouter } from 'expo-router';
-import { getCollection, getCollectionValue, type Card } from '@/lib/db';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { getCardsByCollection, getCollection, getCollectionValue, type Card } from '@/lib/db';
+import { useTheme } from '@/lib/theme';
 import {
   getCollectionRefreshState,
   maybeRunDailyCollectionRefresh,
@@ -25,16 +26,26 @@ function formatBRL(value?: number | null): string {
 }
 
 export default function CollectionScreen() {
+  const params = useLocalSearchParams<{ collectionId?: string }>();
+  const collectionId = params.collectionId === 'none' ? null : params.collectionId || undefined;
+  const filterByCollection = params.collectionId !== undefined;
   const [cards, setCards] = useState<Card[]>([]);
   const [totalValue, setTotalValue] = useState(0);
   const [refreshState, setRefreshState] = useState<CollectionRefreshState>(getCollectionRefreshState);
   const router = useRouter();
+  const { colors } = useTheme();
 
   const reload = useCallback(async () => {
-    const [data, value] = await Promise.all([getCollection(), getCollectionValue()]);
-    setCards(data);
-    setTotalValue(value);
-  }, []);
+    if (filterByCollection) {
+      const data = await getCardsByCollection(collectionId ?? null);
+      setCards(data);
+      setTotalValue(data.reduce((s, c) => s + (c.price || 0) * (c.quantity || 1), 0));
+    } else {
+      const [data, value] = await Promise.all([getCollection(), getCollectionValue()]);
+      setCards(data);
+      setTotalValue(value);
+    }
+  }, [filterByCollection, collectionId]);
 
   // Reload every time the screen gains focus so a card added on the Scan screen shows up immediately.
   useFocusEffect(
@@ -55,11 +66,11 @@ export default function CollectionScreen() {
   }, []);
 
   return (
-    <View style={styles.container}>
-      <View style={styles.header}>
-        <Text style={styles.title}>Minha Coleção</Text>
-        <Text style={styles.value}>{formatBRL(totalValue)}</Text>
-        <Text style={styles.count}>{cards.length} cartas</Text>
+    <View style={[styles.container, { backgroundColor: colors.background }]}>
+      <View style={[styles.header, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
+        <Text style={[styles.title, { color: colors.text }]}>Minha Coleção</Text>
+        <Text style={[styles.value, { color: colors.primary }]}>{formatBRL(totalValue)}</Text>
+        <Text style={[styles.count, { color: colors.muted }]}>{cards.length} cartas</Text>
         {refreshState.running && refreshState.total > 0 ? (
           <Text style={styles.refreshInfo}>
             Atualizando preços… {refreshState.done}/{refreshState.total}
@@ -72,15 +83,15 @@ export default function CollectionScreen() {
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
         renderItem={({ item }) => (
-          <TouchableOpacity style={styles.card} onPress={() => router.push(`/card/${item.id}`)}>
+                      <TouchableOpacity style={[styles.card, { borderBottomColor: colors.border }]} onPress={() => router.push(`/card/${item.id}`)}>
             {item.image ? <Image source={{ uri: item.image }} style={styles.thumb} /> : null}
             <View style={styles.cardInfo}>
-              <Text style={styles.cardName}>{item.name}</Text>
-              <Text style={styles.cardSet}>
+              <Text style={[styles.cardName, { color: colors.text }]}>{item.name}</Text>
+              <Text style={[styles.cardSet, { color: colors.muted }]}>
                 {item.set} • {item.number} • {item.quantity || 1}x
               </Text>
             </View>
-            <Text style={styles.cardPrice}>{formatBRL(item.price)}</Text>
+            <Text style={[styles.cardPrice, { color: colors.primary }]}>{formatBRL(item.price)}</Text>
           </TouchableOpacity>
         )}
         ListEmptyComponent={
@@ -89,7 +100,7 @@ export default function CollectionScreen() {
           </Text>
         }
         ListFooterComponent={
-          <Text style={styles.attribution}>
+          <Text style={[styles.attribution, { color: colors.muted }]}>
             Preços por{' '}
             <Text style={styles.link} onPress={() => Linking.openURL(MYP_CARDS_URL)}>
               MYP Cards

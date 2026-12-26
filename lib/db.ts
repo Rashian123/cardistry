@@ -2,8 +2,15 @@
 import * as SQLite from 'expo-sqlite';
 import { normalizeEditionCode, normalizeKey, parseCardNumber } from './card-number';
 
+export type Collection = {
+  id: string;
+  name: string;
+  createdAt: string;
+};
+
 export type Card = {
   id: string;
+  collectionId?: string | null;
   name: string;
   number: string;
   set: string;
@@ -93,11 +100,18 @@ async function openAndMigrate() {
       value TEXT NOT NULL,
       updatedAt TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS collections (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      createdAt TEXT DEFAULT CURRENT_TIMESTAMP
+    );
   `);
 
   // Migrations for installs created before these columns existed.
   await ensureColumn('image', 'TEXT');
   await ensureColumn('mypLink', 'TEXT');
+  await ensureColumn('collectionId', 'TEXT');
 
   // Merge rows that ended up duplicated when a corrected collector number kept the old
   // id (e.g. Rotom-034-103 and Rotom-034-1030 both saved as 034/103).
@@ -247,8 +261,8 @@ export async function addToCollection(card: Omit<Card, 'id' | 'createdAt'>): Pro
 
   await db!.runAsync(
     `INSERT INTO cards
-       (id, name, number, "set", rarity, quantity, condition, language, foil, price, priceNM, priceUpdatedAt, notes, image, mypLink)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       (id, name, number, "set", rarity, quantity, condition, language, foil, price, priceNM, priceUpdatedAt, notes, image, mypLink, collectionId)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        name = excluded.name,
        number = excluded.number,
@@ -259,7 +273,8 @@ export async function addToCollection(card: Omit<Card, 'id' | 'createdAt'>): Pro
        priceNM = COALESCE(excluded.priceNM, cards.priceNM),
        priceUpdatedAt = COALESCE(excluded.priceUpdatedAt, cards.priceUpdatedAt),
        image = COALESCE(excluded.image, cards.image),
-       mypLink = COALESCE(excluded.mypLink, cards.mypLink)`,
+       mypLink = COALESCE(excluded.mypLink, cards.mypLink),
+       collectionId = COALESCE(excluded.collectionId, cards.collectionId)`,
     [
       id,
       card.name,
@@ -276,6 +291,7 @@ export async function addToCollection(card: Omit<Card, 'id' | 'createdAt'>): Pro
       card.notes || null,
       card.image || null,
       card.mypLink || null,
+      card.collectionId || null,
     ]
   );
 
@@ -405,4 +421,44 @@ export async function recordPriceHistory(cardId: string, price: number, priceNM?
     'INSERT INTO price_history (cardId, price, priceNM) VALUES (?, ?, ?)',
     [cardId, price, priceNM || null]
   );
+}
+
+// ---------- Collections ----------
+
+export async function getCollections(): Promise<Collection[]> {
+  await initDB();
+  const rows = await db!.getAllAsync<Collection>('SELECT * FROM collections ORDER BY createdAt ASC');
+  return rows;
+}
+
+export async function createCollection(name: string): Promise<string> {
+  await initDB();
+  const id = `col-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  await db!.runAsync('INSERT INTO collections (id, name) VALUES (?, ?)', [id, name.trim()]);
+  return id;
+}
+
+export async function renameCollection(id: string, name: string): Promise<void> {
+  await initDB();
+  await db!.runAsync('UPDATE collections SET name = ? WHERE id = ?', [name.trim(), id]);
+}
+
+export async function deleteCollection(id: string): Promise<void> {
+  await initDB();
+  await db!.runAsync('UPDATE cards SET collectionId = NULL WHERE collectionId = ?', [id]);
+  await db!.runAsync('DELETE FROM collections WHERE id = ?', [id]);
+}
+
+export async function setCardCollection(cardId: string, collectionId: string | null): Promise<void> {
+  await initDB();
+  await db!.runAsync('UPDATE cards SET collectionId = ? WHERE id = ?', [collectionId, cardId]);
+}
+
+export async function getCardsByCollection(collectionId: string | null): Promise<Card[]> {
+  await initDB();
+  const rows =
+    collectionId === null
+      ? await db!.getAllAsync<Card>('SELECT * FROM cards WHERE collectionId IS NULL ORDER BY createdAt DESC')
+      : await db!.getAllAsync<Card>('SELECT * FROM cards WHERE collectionId = ? ORDER BY createdAt DESC', [collectionId]);
+  return rows.map((r) => ({ ...r, foil: Boolean(r.foil) }));
 }

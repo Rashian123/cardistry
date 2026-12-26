@@ -16,7 +16,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { normalizeEditionCode, parseCardNumber } from '@/lib/card-number';
-import { addToCollection, recordPriceHistory } from '@/lib/db';
+import { addToCollection, getSetting, recordPriceHistory } from '@/lib/db';
 import type { CardStage } from '@/lib/ocr';
 import { enqueuePriceUpdate, subscribePriceUpdates } from '@/lib/price-updates';
 import { fetchPrice, MYP_CARDS_URL } from '@/lib/prices';
@@ -54,6 +54,11 @@ export default function ManualAddScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const busyRef = useRef(false);
+
+  useEffect(() => {
+    getSetting('defaultCollectionId').then((v) => { defaultCollectionRef.current = v || null; }).catch(() => {});
+  }, []);
+  const defaultCollectionRef = useRef<string | null>(null);
 
   const [cardName, setCardName] = useState(() => (typeof params.name === 'string' ? params.name : ''));
   const [cardNumber, setCardNumber] = useState(() => (typeof params.number === 'string' ? params.number : ''));
@@ -145,6 +150,7 @@ export default function ManualAddScreen() {
           name: storedName,
           number: storedNumber,
           set: editionCode || check.card.setName || '—',
+          collectionId: defaultCollectionRef.current,
           image: image || undefined,
         });
         lastAddedCardIdRef.current = cardId;
@@ -190,6 +196,7 @@ export default function ManualAddScreen() {
         name: storedName,
         number: storedNumber,
         set: card?.edition || '—',
+        collectionId: defaultCollectionRef.current,
         price: data.minPrice ?? undefined,
         priceNM: data.minNM ?? undefined,
         priceUpdatedAt: new Date().toISOString(),
