@@ -46,6 +46,13 @@ function formatBRL(value?: number | null): string {
   return `R$ ${value.toFixed(2).replace('.', ',')}`;
 }
 
+function formatClock(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
 type CardFrameRect = { left: number; top: number; width: number; height: number };
 
 /** Fits a card-shaped rectangle (63:88) centered inside the fullscreen camera area. */
@@ -108,6 +115,15 @@ export default function ScanScreen() {
   const [lastAdded, setLastAdded] = useState<LastAdded | null>(null);
   const popAnim = useRef(new Animated.Value(0)).current;
   const cancelingRef = useRef(false);
+
+  // Debug-video mode: when a video URI is saved in settings, the scanner plays that video
+  // instead of the camera and runs the same OCR/scan pipeline on its frames.
+  const [videoUri, setVideoUri] = useState<string | null>(null);
+  const [videoSettingLoaded, setVideoSettingLoaded] = useState(false);
+  const [videoEnded, setVideoEnded] = useState(false);
+  const [videoSeconds, setVideoSeconds] = useState<{ position: number; duration: number } | null>(null);
+  const videoSecondRef = useRef(-1);
+  const videoMode = Boolean(videoUri);
 
   // Load persisted auto-scan setting (default: enabled).
   useEffect(() => {
@@ -224,7 +240,25 @@ export default function ScanScreen() {
       setCameraError(null);
       setCameraStatus('');
       setSlowOpening(false);
+      setVideoEnded(false);
+      setVideoSeconds(null);
+      videoSecondRef.current = -1;
+      let active = true;
+      Promise.all([getSetting('debugVideoUri'), getSetting('debugVideoActive')])
+        .then(([uriValue, activeValue]) => {
+          if (!active) return;
+          const uri = uriValue?.trim() || '';
+          const enabled = activeValue === '1';
+          setVideoUri(enabled && uri ? uri : null);
+        })
+        .catch(() => {
+          if (active) setVideoUri(null);
+        })
+        .finally(() => {
+          if (active) setVideoSettingLoaded(true);
+        });
       return () => {
+        active = false;
         tracker.reset();
         setCameraReady(false);
       };
@@ -256,6 +290,44 @@ export default function ScanScreen() {
     setCameraStatus('');
     setSlowOpening(false);
     setScannerKey((value) => value + 1);
+  }, [tracker]);
+
+  const handleVideoProgress = useCallback(
+    (event: { nativeEvent: { positionMs: number; durationMs: number } }) => {
+      setCameraReady((prev) => (prev ? prev : true));
+      const { positionMs, durationMs } = event.nativeEvent;
+      const second = Math.floor(positionMs / 1000);
+      if (second !== videoSecondRef.current) {
+        videoSecondRef.current = second;
+        setVideoSeconds({ position: positionMs, duration: durationMs });
+      }
+    },
+    []
+  );
+
+  const handleVideoEnded = useCallback(() => {
+    setVideoEnded(true);
+    setCameraError(null);
+  }, []);
+
+  const handleVideoError = useCallback((event: { nativeEvent: { message: string } }) => {
+    setCameraError(event?.nativeEvent?.message || 'Falha ao carregar o vídeo.');
+    setCameraReady(false);
+  }, []);
+
+  const handleRestartVideo = useCallback(() => {
+    tracker.reset();
+    setVideoEnded(false);
+    setMessage(null);
+    scanHintRef.current = null;
+    setScanHint(null);
+    setVideoSeconds(null);
+    videoSecondRef.current = -1;
+    const scanner = scannerRef.current;
+    if (scanner && typeof scanner.restartVideo === 'function') {
+      scanner.restartVideo().catch(() => {});
+    }
+    Haptics.selectionAsync().catch(() => {});
   }, [tracker]);
 
   const storeCard = useCallback(async (name: string, number: string, data: PriceData) => {
@@ -533,13 +605,14 @@ export default function ScanScreen() {
   const frame = computeCardFrame(cameraLayout.width, cameraLayout.height);
   const scannerActive = isFocused && autoScanLoaded && autoScan && busy === 'idle';
   const cameraUsable = Boolean(permission?.granted) && SCANNER_AVAILABLE && Boolean(ScannerView);
+  const scannerUsable = videoMode ? SCANNER_AVAILABLE && Boolean(ScannerView) : cameraUsable;
   const permissionGranted = Boolean(permission?.granted);
   const cameraLayoutRef = cameraLayout;
 
   // Fallback to polling the native status so a missed `onCameraReady`/`onCameraError`
   // event can never leave the UI stuck on "Abrindo câmera...".
   useEffect(() => {
-    if (!isFocused || !cameraUsable || !permissionGranted || cameraReady || cameraError) return;
+    if (videoMode || !isFocused || !cameraUsable || !permissionGranted || cameraReady || cameraError) return;
     let cancelled = false;
 
     const check = async () => {
@@ -591,13 +664,13 @@ export default function ScanScreen() {
 
   // Show a recovery path if the camera takes too long to open.
   useEffect(() => {
-    if (!isFocused || !cameraUsable || !permissionGranted || cameraReady || cameraError) {
+    if (videoMode || !isFocused || !cameraUsable || !permissionGranted || cameraReady || cameraError) {
       setSlowOpening(false);
       return;
     }
     const timeout = setTimeout(() => setSlowOpening(true), 6000);
     return () => clearTimeout(timeout);
-  }, [isFocused, cameraUsable, permissionGranted, cameraReady, cameraError, scannerKey]);
+  }, [isFocused, videoMode, cameraUsable, permissionGranted, cameraReady, cameraError, scannerKey]);
 
   const popupTranslateY = popAnim.interpolate({ inputRange: [0, 1], outputRange: [-22, 0] });
   const popupScale = popAnim.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] });
@@ -606,7 +679,18 @@ export default function ScanScreen() {
     <View style={styles.container}>
       {isFocused && <StatusBar style="light" />}
 
-      {!permission?.granted ? (
+      {!videoSettingLoaded ? (
+        <View style={styles.permission}>
+          <ActivityIndicator color="#fff" />
+        </View>
+      ) : videoMode && !scannerUsable ? (
+        <View style={styles.unavailable}>
+          <Text style={styles.unavailableTitle}>Leitor nativo indisponível</Text>
+          <Text style={styles.unavailableText}>
+            O modo vídeo precisa do módulo nativo de OCR. Instale o APK de preview/dev build para usar o modo vídeo.
+          </Text>
+        </View>
+      ) : !videoMode && !permission?.granted ? (
         <View style={styles.permission}>
           {permission === null ? (
             <ActivityIndicator color="#fff" />
@@ -623,7 +707,7 @@ export default function ScanScreen() {
             </>
           )}
         </View>
-      ) : !cameraUsable ? (
+      ) : !videoMode && !cameraUsable ? (
         <View style={styles.unavailable}>
           <Text style={styles.unavailableTitle}>Leitor nativo indisponível</Text>
           <Text style={styles.unavailableText}>
@@ -635,14 +719,18 @@ export default function ScanScreen() {
         <View style={styles.cameraWrap} onLayout={handleCameraLayout}>
           {isFocused && ScannerView ? (
             <ScannerView
-              key={scannerKey}
+              key={videoMode ? `video-${scannerKey}` : scannerKey}
               ref={scannerRef}
               style={styles.camera}
               active={scannerActive}
-              torch={torch}
+              torch={videoMode ? false : torch}
+              videoUri={videoUri ?? undefined}
               onScanResult={handleScanResult}
               onCameraReady={handleCameraReady}
               onCameraError={handleCameraError}
+              onVideoProgress={handleVideoProgress}
+              onVideoEnded={handleVideoEnded}
+              onVideoError={handleVideoError}
             />
           ) : (
             <View style={styles.camera} />
@@ -699,21 +787,32 @@ export default function ScanScreen() {
           <Text style={styles.menuButtonIcon}>☰</Text>
         </TouchableOpacity>
 
-        {cameraUsable && (
+        {videoMode ? (
           <TouchableOpacity
-            style={[styles.torchButton, torch && styles.torchButtonOn]}
-            onPress={() => setTorch((value) => !value)}
+            style={[styles.torchButton, styles.videoButton]}
+            onPress={() => router.push('/debug-video')}
             accessibilityRole="button"
-            accessibilityLabel="Alternar lanterna"
+            accessibilityLabel="Trocar vídeo de teste"
           >
-            <Text style={[styles.torchText, torch && styles.torchTextOn]}>
-              {torch ? 'Lanterna ON' : 'Lanterna'}
-            </Text>
+            <Text style={styles.torchText}>VÍDEO · trocar</Text>
           </TouchableOpacity>
+        ) : (
+          cameraUsable && (
+            <TouchableOpacity
+              style={[styles.torchButton, torch && styles.torchButtonOn]}
+              onPress={() => setTorch((value) => !value)}
+              accessibilityRole="button"
+              accessibilityLabel="Alternar lanterna"
+            >
+              <Text style={[styles.torchText, torch && styles.torchTextOn]}>
+                {torch ? 'Lanterna ON' : 'Lanterna'}
+              </Text>
+            </TouchableOpacity>
+          )
         )}
       </View>
 
-      {cameraUsable && (
+      {scannerUsable && (
         <View
           style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 10) + 8 }]}
           pointerEvents="box-none"
@@ -731,21 +830,36 @@ export default function ScanScreen() {
                 <Text style={styles.statusTextError}>{cameraError}</Text>
               ) : !cameraReady ? (
                 <Text style={styles.statusText}>
-                  {slowOpening
-                    ? `A câmera está demorando para abrir${cameraStatus ? ` (${cameraStatus})` : ''}...`
-                    : 'Abrindo câmera...'}
+                  {videoMode
+                    ? 'Abrindo vídeo...'
+                    : slowOpening
+                      ? `A câmera está demorando para abrir${cameraStatus ? ` (${cameraStatus})` : ''}...`
+                      : 'Abrindo câmera...'}
                 </Text>
               ) : message ? (
                 <Text style={styles.statusTextError}>{message}</Text>
+              ) : videoMode && videoEnded ? (
+                <Text style={styles.statusText}>Vídeo terminou</Text>
               ) : autoScan ? (
-                <Text style={styles.statusText}>{scanHint || 'Aponte a carta para dentro do quadro'}</Text>
+                <Text style={styles.statusText}>
+                  {scanHint ||
+                    (videoMode && videoSeconds
+                      ? `Vídeo ${formatClock(videoSeconds.position)} / ${formatClock(videoSeconds.duration)}`
+                      : 'Aponte a carta para dentro do quadro')}
+                </Text>
               ) : (
                 <Text style={styles.statusText}>Modo manual: toque em Capturar</Text>
               )}
             </View>
           </View>
 
-          {(cameraError || slowOpening) && (
+          {videoMode && videoEnded && (
+            <TouchableOpacity style={styles.retryButton} onPress={handleRestartVideo}>
+              <Text style={styles.retryButtonText}>Repetir vídeo</Text>
+            </TouchableOpacity>
+          )}
+
+          {!videoMode && (cameraError || slowOpening) && (
             <TouchableOpacity style={styles.retryButton} onPress={handleRetryCamera}>
               <Text style={styles.retryButtonText}>Tentar abrir a câmera novamente</Text>
             </TouchableOpacity>
@@ -754,9 +868,12 @@ export default function ScanScreen() {
           <View style={styles.controlsRow}>
             {!autoScan && (
               <TouchableOpacity
-                style={[styles.shutterButton, (busy !== 'idle' || !cameraReady) && styles.disabled]}
+                style={[
+                  styles.shutterButton,
+                  (busy !== 'idle' || !cameraReady || videoEnded) && styles.disabled,
+                ]}
                 onPress={handleCapture}
-                disabled={busy !== 'idle' || !cameraReady}
+                disabled={busy !== 'idle' || !cameraReady || videoEnded}
                 accessibilityRole="button"
                 accessibilityLabel="Capturar carta"
               >
@@ -898,6 +1015,7 @@ const styles = StyleSheet.create({
     borderRadius: 18,
   },
   torchButtonOn: { backgroundColor: '#FFD166' },
+  videoButton: { borderWidth: 1, borderColor: 'rgba(255,255,255,0.55)' },
   torchText: { color: '#fff', fontSize: 12, fontWeight: '700' },
   torchTextOn: { color: '#212529' },
   bottomBar: {

@@ -8,6 +8,7 @@
 // Portuguese data is incomplete (pt has 126 sets, pt-br only 11), so existence checks
 // always use `en`; localized names/images still come from MYP Cards.
 import { normalizeEditionCode, normalizeKey, parseCardNumber } from './card-number';
+import { isKnownEditionCode } from './edition-codes';
 import { getCacheEntry, setCacheEntry } from './db';
 import {
   canonicalNumberKey,
@@ -20,6 +21,7 @@ import {
   tcgdexLocalIdCandidates,
   tcgdexSetCandidates,
   tcgdexSetMypCode,
+  levenshteinDistance,
   type CardMatchHints,
   type TcgdexCard,
 } from './tcgdex-catalog';
@@ -150,11 +152,11 @@ function cacheNumberKey(number: string): string {
 
 function cacheKey(name: string, number: string, edition?: string | null): string {
   const ed = String(edition ?? '').trim().toUpperCase();
-  return `tcgdex:check:v2:${ed}|${cacheNumberKey(number)}|${normalizeKey(name)}`;
+  return `tcgdex:check:v3:${ed}|${cacheNumberKey(number)}|${normalizeKey(name)}`;
 }
 
 function genericCacheKey(name: string, number: string): string {
-  return `tcgdex:check:v2:|${cacheNumberKey(number)}|${normalizeKey(name)}`;
+  return `tcgdex:check:v3:|${cacheNumberKey(number)}|${normalizeKey(name)}`;
 }
 
 /** True when a cached found card belongs to the requested edition (or no edition was given). */
@@ -224,10 +226,15 @@ async function searchCardsByNameLike(lang: 'en' | 'pt', pattern: string): Promis
 /** True when two collector numbers differ by a single OCR digit ("36" vs "38"). */
 function numericBaseClose(a: string, b: string): boolean {
   if (!/^\d+$/.test(a) || !/^\d+$/.test(b)) return false;
-  if (a.length !== b.length || a === b) return false;
+  if (a === b) return false;
+  // Compare zero-padded to the same width: canonical numbers strip leading zeros, so
+  // "007" (canonical "7") vs "077" (canonical "77") is a one-digit OCR error.
+  const width = Math.max(a.length, b.length);
+  const pa = a.padStart(width, '0');
+  const pb = b.padStart(width, '0');
   let diff = 0;
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) diff += 1;
+  for (let i = 0; i < width; i += 1) {
+    if (pa[i] !== pb[i]) diff += 1;
     if (diff > 1) return false;
   }
   return diff === 1;
@@ -263,34 +270,81 @@ async function lookupFuzzy(
   const wantNumber = canonicalNumberKey(number);
   const prefix = nameLikePrefix(name);
   if (!wantNumber || !prefix) return null;
-  const setIds = tcgdexSetCandidates(edition, number);
+  let setIds = tcgdexSetCandidates(edition, number);
   const wantName = normalizeKey(name);
 
-  const seen = new Set<string>();
-  const candidates: TcgdexCard[] = [];
-  for (const lang of ['en', 'pt'] as const) {
-    const res = await searchCardsByNameLike(lang, prefix);
-    if (!res.ok) continue;
-    for (const card of res.cards) {
-      if (seen.has(card.id) || !card.setId) continue;
-      seen.add(card.id);
-      if (setIds.length > 0 && !setIds.includes(card.setId)) continue;
-      if (!cardNameMatches(name, card.name)) continue;
-      if (!cardMatchesSetTotal(card, number)) continue;
-      const local = localIdCanonical(card.localId);
-      if (!local) continue;
-      if (local !== wantNumber && !numericBaseClose(local, wantNumber)) continue;
-      candidates.push(card);
+  const runSearch = async (restrictSets: boolean) => {
+    const seen = new Set<string>();
+    const matches: TcgdexCard[] = [];
+    for (const lang of ['en', 'pt'] as const) {
+      const res = await searchCardsByNameLike(lang, prefix);
+      if (!res.ok) continue;
+      for (const card of res.cards) {
+        if (seen.has(card.id) || !card.setId) continue;
+        seen.add(card.id);
+        if (restrictSets && setIds.length > 0 && !setIds.includes(card.setId)) continue;
+        if (!cardNameMatches(name, card.name)) continue;
+        if (!cardMatchesSetTotal(card, number)) continue;
+        matches.push(card);
+      }
+      if (matches.length > 0) break;
     }
-    if (candidates.length > 0) break;
-  }
-  if (candidates.length === 0) return null;
+    return matches;
+  };
 
-  const inMappedSet =
-    setIds.length > 0 ? candidates.filter((c) => c.setId && setIds.includes(c.setId)) : [];
-  const pool = inMappedSet.length > 0 ? inMappedSet : candidates;
-  const exactNumber = pool.filter((c) => localIdCanonical(c.localId) === wantNumber);
-  const chosenPool = exactNumber.length > 0 ? exactNumber : pool;
+  let nameMatches: TcgdexCard[] = await runSearch(true);
+  // If the mapped edition produced no candidates, the edition is probably misread:
+  // retry without the set restriction so the MYP-code proximity filter can resolve it.
+  if (nameMatches.length === 0 && setIds.length > 0) {
+    setIds = [];
+    nameMatches = await runSearch(false);
+  }
+  if (nameMatches.length === 0) return null;
+
+  // Edition misread: when no set is mapped for the OCR edition code, try to resolve the
+  // real set by matching the card's printed MYP code to the (possibly misread) code.
+  // Only accept a unique, close set so we never guess across unrelated editions.
+  let setIdsResolved = setIds;
+  if (setIds.length === 0 && edition && nameMatches.length > 1) {
+    const ed = normalizeEditionCode(edition);
+    if (ed) {
+      const close = nameMatches.filter((card) => {
+        const myp = normalizeEditionCode(card.setMypCode);
+        return Boolean(myp) && levenshteinDistance(myp!, ed) <= 2;
+      });
+      const distinctSets = new Set(close.map((c) => c.setId).filter(Boolean));
+      if (close.length > 0 && distinctSets.size === 1) {
+        nameMatches = close;
+        setIdsResolved = [...distinctSets] as string[];
+      }
+    }
+  }
+  const setIdsFinal = setIdsResolved.length > 0 ? setIdsResolved : setIds;
+
+  // Prefer the card whose number matches or differs by one OCR digit. If none does,
+  // accept a unique title match inside the mapped set: the number was misread (e.g.
+  // "Purrloin 080/103" while me06 has only Purrloin 064/103) and the detail lookup
+  // below supplies the correctedNumber.
+  const nearNumber = nameMatches.filter((card) => {
+    const local = localIdCanonical(card.localId);
+    if (!local) return false;
+    // Without a mapped set code, a near-but-wrong number is not enough evidence: the
+    // name exists in many sets ("Articuno 022/103" must not become bw4-27 Articuno 027/103).
+    if (setIdsFinal.length === 0) return local === wantNumber;
+    return local === wantNumber || numericBaseClose(local, wantNumber);
+  });
+  let chosenPool: TcgdexCard[];
+  if (nearNumber.length > 0) {
+    const inMappedSet =
+      setIdsFinal.length > 0 ? nearNumber.filter((c) => c.setId && setIdsFinal.includes(c.setId)) : [];
+    const pool = inMappedSet.length > 0 ? inMappedSet : nearNumber;
+    const exactNumber = pool.filter((c) => localIdCanonical(c.localId) === wantNumber);
+    chosenPool = exactNumber.length > 0 ? exactNumber : pool;
+  } else if (nameMatches.length === 1 && (setIdsFinal.length > 0 || !isKnownEditionCode(normalizeEditionCode(edition)))) {
+    chosenPool = nameMatches;
+  } else {
+    return null;
+  }
   // Ambiguous matches (same name+number in several sets, or several nearby numbers) are
   // left for MYP Cards to confirm instead of guessing.
   if (chosenPool.length !== 1) return null;
@@ -341,7 +395,7 @@ async function lookup(
   number: string,
   edition?: string | null
 ): Promise<RawTcgdexCheck> {
-  const setIds = tcgdexSetCandidates(edition, number);
+  let setIds = tcgdexSetCandidates(edition, number);
   const localIds = tcgdexLocalIdCandidates(number);
 
   // 1) Direct set + localId lookup. Every candidate pairing (usually 1-8: a couple of sets
@@ -408,7 +462,10 @@ async function lookup(
     // candidate 404 = definitive miss for this mapped set; short-circuit instead.
     const sawRejectedCard = results.some((r) => r.res.kind === 'ok' && Boolean(r.card));
     if (!sawRejectedCard) {
-      return { status: 'not_found', message: notFoundMessage(name, number, edition), cached: false };
+      // The printed edition may be misread (e.g. "DRM" instead of "DLR"): the mapped
+      // set had no card at this number. Drop the (wrong) set restriction and let the
+      // name search below resolve the real set by MYP-code proximity.
+      setIds = [];
     }
   }
 
@@ -509,7 +566,12 @@ export async function checkCardInTcgdex(
         result.status === 'not_found' ||
         (result.status === 'found' && !cardNameMatches(name, result.card.name));
       if (needsFuzzy) {
-        const fuzzy = await lookupFuzzy(name, number, edition).catch(() => null);
+        let fuzzy = await lookupFuzzy(name, number, edition).catch(() => null);
+        // Edition misread (e.g. Purrloin read as "DR" while TCGdex has it in DLR): retry
+        // without the set code so a unique title match can still correct the number.
+        if (!fuzzy && edition) {
+          fuzzy = await lookupFuzzy(name, number, null).catch(() => null);
+        }
         if (fuzzy) {
           result = {
             status: 'found',

@@ -50,7 +50,7 @@ function namesOverlap(a: string, b: string): boolean {
   return normA === normB || normA.includes(normB) || normB.includes(normA);
 }
 
-function levenshteinDistance(a: string, b: string): number {
+export function levenshteinDistance(a: string, b: string): number {
   if (a === b) return 0;
   if (a.length === 0) return b.length;
   if (b.length === 0) return a.length;

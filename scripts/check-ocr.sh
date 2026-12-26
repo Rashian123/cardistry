@@ -7,9 +7,10 @@ cd "$(dirname "$0")/.."
 OUT="${TMPDIR:-/tmp}/cardistry-ocr"
 rm -rf "$OUT"
 
-npx tsc lib/card-number.ts lib/ocr.ts lib/scan-engine.ts lib/tcgdex-catalog.ts \
+npx tsc lib/card-number.ts lib/ocr.ts lib/scan-engine.ts lib/tcgdex-catalog.ts lib/gabarito.ts \
   --ignoreConfig --outDir "$OUT" --module commonjs --target es2020 \
   --skipLibCheck --esModuleInterop --moduleResolution bundler
 
 OCR_BUILD_DIR="$OUT" node scripts/ocr-fixtures.test.js
 OCR_BUILD_DIR="$OUT" node scripts/tcgdex-catalog.test.js
+OCR_BUILD_DIR="$OUT" node scripts/gabarito.test.js

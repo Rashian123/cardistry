@@ -28,6 +28,18 @@ const MENU_ITEMS = [
     description: 'Veja quantas chamadas/minuto o app está usando e salve seu token pessoal (60/min).',
     badge: '🔑',
   },
+  {
+    route: '/debug-video' as const,
+    title: 'Vídeo de teste (debug)',
+    description: 'Use um vídeo gravado como se fosse a câmera, para testar o scan sem cartas na mão.',
+    badge: '▶',
+  },
+  {
+    route: '/debug-gabarito' as const,
+    title: 'Teste do gabarito (debug)',
+    description: 'Toca o vídeo de teste, identifica as cartas e compara com o gabarito até bater.',
+    badge: '✓',
+  },
 ];
 
 export default function MenuScreen() {

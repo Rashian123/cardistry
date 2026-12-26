@@ -60,7 +60,7 @@ export type CardScanTrackerOptions = {
 const DEFAULT_OPTIONS = {
   windowMs: 1800,
   leaveMs: 1800,
-  strongSingleFrameScore: 70,
+  strongSingleFrameScore: 66,
   lockoutMs: 3500,
 };
 
@@ -75,10 +75,41 @@ function baseNumberKey(canonical: string): string {
   return canonical;
 }
 
-function editionsCompatible(a: string | null | undefined, b: string | null | undefined): boolean {
+
+function editionsLikelySame(a: string | null | undefined, b: string | null | undefined): boolean {
   const edA = normalizeEditionCode(a);
   const edB = normalizeEditionCode(b);
-  return !edA || !edB || edA === edB;
+  if (!edA || !edB) return true;
+  if (edA === edB) return true;
+  if (edA.includes(edB) || edB.includes(edA)) return true;
+  // Allow one-character OCR slips (e.g. "DR" vs "DLR") but not a digit change between
+  // different sets ("SV1" vs "SV2").
+  if (Math.abs(edA.length - edB.length) === 1) {
+    const [shorter, longer] = edA.length < edB.length ? [edA, edB] : [edB, edA];
+    let i = 0;
+    for (const ch of longer) {
+      if (i < shorter.length && ch === shorter[i]) i += 1;
+    }
+    if (i === shorter.length) return true;
+  }
+  return false;
+}
+
+function numbersClose(a: string, b: string): boolean {
+  const baseA = baseNumberKey(a);
+  const baseB = baseNumberKey(b);
+  const digitsA = baseA.replace(/^[a-z]+/i, '');
+  const digitsB = baseB.replace(/^[a-z]+/i, '');
+  if (!/^\d+$/.test(digitsA) || !/^\d+$/.test(digitsB)) return false;
+  const width = Math.max(digitsA.length, digitsB.length);
+  const pa = digitsA.padStart(width, '0');
+  const pb = digitsB.padStart(width, '0');
+  let diff = 0;
+  for (let i = 0; i < width; i += 1) {
+    if (pa[i] !== pb[i]) diff += 1;
+    if (diff > 1) return false;
+  }
+  return diff === 1;
 }
 
 export class CardScanTracker {
@@ -107,7 +138,7 @@ export class CardScanTracker {
   ingest(parsed: RecognizedCard, now: number): ScanCandidate | null {
     this.pruneVotes(now);
 
-    const names = (parsed.nameCandidates || []).map((n) => String(n).trim()).filter(Boolean).slice(0, 2);
+    const names = (parsed.nameCandidates || []).map((n) => String(n).trim()).filter(Boolean).slice(0, 3);
     const nameKeys = names.map((n) => normalizeKey(n)).filter(Boolean);
     const number = parsed.number ? parseCardNumber(parsed.number) : null;
     const edition = parsed.edition ? normalizeEditionCode(parsed.edition) : null;
@@ -118,11 +149,23 @@ export class CardScanTracker {
     // frame (blur, glare, attack name mistaken for title).
     this.expireSuppressed(now);
     for (const entry of this.suppressed.values()) {
-      const nameSeen = nameKeys.includes(entry.nameKey);
+      const sharedEnergyTitle = entry.nameKey === 'energia basica' || entry.nameKey === 'basic energy';
+      const nameSeen =
+        nameKeys.includes(entry.nameKey) &&
+        editionsLikelySame(entry.edition, edition) &&
+        (entry.nameKey !== 'energia basica' && entry.nameKey !== 'basic energy'
+          ? true
+          : numberBase !== null && entry.baseNumberKey === numberBase);
       const numberSeen =
         numberBase !== null &&
         entry.baseNumberKey === numberBase &&
-        editionsCompatible(entry.edition, edition);
+        entry.edition !== null &&
+        edition !== null &&
+        editionsLikelySame(entry.edition, edition) &&
+        // Only treat a changed title as the same physical card while it is still in view;
+        // a later, unrelated card that happens to share a misread number must not inherit
+        // the suppression (e.g. Purrloin misread as 080/103 right after Azurill 080/103).
+        now - entry.lastSeenAt <= 1300;
       if (nameSeen || numberSeen) {
         entry.lastSeenAt = now;
       }
@@ -137,7 +180,19 @@ export class CardScanTracker {
       if (!nameKey) return;
       if (this.findSuppressed(nameKey, number.canonical, numberBase ?? '', edition, now)) return;
 
-      const key = `${nameKey}|${number.canonical}`;
+      const sharedEnergyTitle = nameKey === 'energia basica' || nameKey === 'basic energy';
+      let key = `${nameKey}|${number.canonical}`;
+      if (!sharedEnergyTitle && numberBase) {
+        for (const [candidateKey, candidate] of this.votes) {
+          if (candidate.nameKey !== nameKey) continue;
+          const candidateBase = baseNumberKey(candidate.numberKey);
+          if (candidateBase === numberBase) continue; // exact already handled below
+          if (numbersClose(candidate.numberKey, number.canonical)) {
+            key = candidateKey;
+            break;
+          }
+        }
+      }
       const isTop = index === 0;
       const weight = isTop ? 1 : ALTERNATE_WEIGHT;
 
@@ -234,15 +289,25 @@ export class CardScanTracker {
     numberKey: string,
     baseKey: string,
     edition: string | null,
-    _now: number
+    now: number
   ): SuppressedEntry | null {
     for (const entry of this.suppressed.values()) {
-      if (!editionsCompatible(entry.edition, edition)) continue;
-      if (entry.nameKey === nameKey && entry.numberKey === numberKey) return entry;
+      if (!editionsLikelySame(entry.edition, edition)) continue;
+      // Same title while the card is still in view = same physical card, even when OCR
+      // misreads the collector number ("Tauros 077/103" -> "Tauros 007/103"). Basic
+      // Energy cards share the title "Energia Básica" but are different cards by number
+      // (Psychic 005 / Metal 008 / Fire 002), so for them the number must match.
+      const sharedEnergyTitle = entry.nameKey === 'energia basica' || entry.nameKey === 'basic energy';
+      const sameBase = entry.baseNumberKey === baseKey;
+      // Same title is only the same physical card while the collector number agrees (or is
+      // unreadable). A later misread of the same title with a different number must not
+      // suppress the real card that follows.
+      if (entry.nameKey === nameKey && (!sharedEnergyTitle || sameBase) && (baseKey === '' || sameBase) && editionsLikelySame(entry.edition, edition)) return entry;
       // Same collector number while the card is still in view = same physical card, even
-      // when OCR re-reads a misread set total ("034/103" vs "034/1030") or picks an
-      // attack name as the title ("Kommo-o" -> "Martelada").
-      if (entry.baseNumberKey === baseKey) return entry;
+      // when OCR picks an attack name as the title ("Kommo-o" -> "Martelada"). Only when
+      // both frames carry a set code: a frame without edition must not let a wrong number
+      // borrowed from a card behind suppress the real next card.
+      if (entry.baseNumberKey === baseKey && entry.edition !== null && edition !== null && editionsLikelySame(entry.edition, edition) && now - entry.lastSeenAt <= 1300) return entry;
     }
     return null;
   }
@@ -251,10 +316,22 @@ export class CardScanTracker {
     if (this.findSuppressed(entry.nameKey, entry.numberKey, baseNumberKey(entry.numberKey), entry.edition ?? null, now)) {
       return false;
     }
+    // Tiny title fragments ("Co", "BA") from card-back/code-card text are not a card.
+    // A title-case name with a low score (e.g. Growlithe read from a fanned stack) is
+    // still a plausible card; an all-caps fragment ("Do DELTA") is not.
+    const titleCase = /^[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]/.test(entry.name);
+    if (entry.nameScore < 30 && !titleCase) {
+      return false;
+    }
     if (entry.topFrames >= 1 && entry.nameScore >= this.strongSingleFrameScore) {
       return true;
     }
     if (entry.topFrames >= 2) {
+      return true;
+    }
+    // One top frame + one alternate frame for the same name+number (e.g. a card behind
+    // wins the title score in one frame, but the real title is still the #2 candidate).
+    if (entry.frames >= 2 && entry.weight >= 1) {
       return true;
     }
     // Alternate name candidates only trigger with repeated, consistent evidence.

@@ -27,6 +27,8 @@ export default function RootLayout() {
         <Stack.Screen name="collection" options={{ title: 'Coleção' }} />
         <Stack.Screen name="search" options={{ title: 'Buscar' }} />
         <Stack.Screen name="token" options={{ title: 'Token MYP Cards' }} />
+        <Stack.Screen name="debug-video" options={{ title: 'Vídeo de teste' }} />
+        <Stack.Screen name="debug-gabarito" options={{ title: 'Teste do gabarito' }} />
         <Stack.Screen name="card/[id]" options={{ title: 'Detalhes da Carta' }} />
       </Stack>
     </>

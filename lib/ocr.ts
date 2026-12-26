@@ -16,6 +16,8 @@ export type OcrLine = {
   y?: number;
   width?: number;
   height?: number;
+  /** Native scanner pass that produced the line: full frame or upscaled metadata crop. */
+  source?: 'primary' | 'metadata';
 };
 
 /** Normalized evolution stage, independent of language ("BÁSICO"/"Basic" -> "basic"). */
@@ -48,6 +50,7 @@ type BoxLine = {
   w: number;
   h: number;
   boxed: boolean;
+  source: 'primary' | 'metadata' | null;
 };
 
 type NameCandidate = {
@@ -61,7 +64,50 @@ type NumberCandidate = {
   value: string;
   score: number;
   order: number;
+  /** Normalized (card-relative) position, used to prefer the front card's metadata line. */
+  x?: number;
+  cy?: number;
+  /** Bare "123/128" line from the full-frame pass (large, accurate printed number). */
+  standalone?: boolean;
+  /** Candidate came from a tiny bottom-left metadata line with a set code. */
+  metadataCoded?: boolean;
+  /** Candidate came from a glued 5/6-digit OCR repair (less trustworthy). */
+  glued?: boolean;
 };
+
+/**
+ * Picks the best scored candidate, but when several metadata candidates are close in score
+ * (a fan of cards shows numbers from cards behind) prefers the left-most and, on the same
+ * column, the upper line — the front card's bottom-left metadata.
+ */
+function chooseFrontCandidate<
+  T extends { value: string; score: number; order: number; x?: number; cy?: number }
+>(
+  candidates: T[],
+  margin: number
+): T | null {
+  if (candidates.length === 0) return null;
+  const bestScore = Math.max(...candidates.map((c) => c.score));
+  const viable = candidates.filter(
+    (c) =>
+      c.x !== undefined &&
+      c.cy !== undefined &&
+      c.cy >= 0.5 &&
+      c.score >= bestScore - margin &&
+      (c.value.includes('/') || c.value.length >= 3)
+  );
+  if (viable.length > 1) {
+    viable.sort((a, b) => {
+      const dx = (a.x ?? 0) - (b.x ?? 0);
+      if (Math.abs(dx) > 0.04) return dx;
+      const dy = (a.cy ?? 0) - (b.cy ?? 0);
+      if (Math.abs(dy) > 0.015) return dy;
+      return b.score - a.score || a.order - b.order;
+    });
+    return viable[0];
+  }
+  return candidates.slice().sort((a, b) => b.score - a.score || a.order - b.order)[0];
+}
 
 function foldAccents(value: string): string {
   return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -139,7 +185,11 @@ function fuzzyStageWord(rawWord: string): CardStage {
   if (
     w.length >= 4 &&
     w.length <= 7 &&
-    (w === 'basico' || w === 'asico' || w === 'sico' || levenshtein(w, 'basico') <= 1)
+    (w === 'basico' ||
+      w === 'asico' ||
+      w === 'sico' ||
+      levenshtein(w, 'basico') <= 1 ||
+      (w.length >= 5 && levenshtein(w, 'basico') <= 2))
   ) {
     return 'basic';
   }
@@ -202,6 +252,47 @@ function stageFromLabelKey(key: string): CardStage {
   return 'stage1';
 }
 
+const TRAINER_SUBTYPE_WORDS = [
+  'apoiador',
+  'supporter',
+  'item',
+  'estadio',
+  'stadium',
+  'ferramenta',
+  'tool',
+  'energia',
+  'energy',
+  'treinador',
+  'trainer',
+];
+
+/**
+ * Trainer cards print a small subtype label ("Apoiador", "Item", "Estádio", "Ferramenta
+ * Pokémon", "Energia Básica") above the card title. OCR often corrupts it ("Apolador",
+ * "Apeiedos", "Apelador") and it sits in the title band, so recognize it fuzzily and
+ * never let it win as the card name.
+ */
+function trainerSubtypeFromLabelKey(key: string): string | null {
+  if (!key) return null;
+  const tokens = key.split(' ').filter(Boolean);
+  if (tokens.length === 0 || tokens.length > 3) return null;
+  for (const word of TRAINER_SUBTYPE_WORDS) {
+    const maxDist = word.length >= 8 ? 3 : word.length >= 6 ? 2 : 1;
+    for (const token of tokens) {
+      if (token === word) return word;
+      if (
+        word.length >= 4 &&
+        token.length >= 3 &&
+        Math.abs(token.length - word.length) <= maxDist &&
+        levenshtein(token, word) <= maxDist
+      ) {
+        return word;
+      }
+    }
+  }
+  return null;
+}
+
 const LABEL_KEYS = new Set([
   ...STAGE_KEYS,
   'habilidade',
@@ -246,8 +337,6 @@ const LABEL_KEYS = new Set([
   'energy',
   'special energy',
   'energia especial',
-  'basic energy',
-  'energia basica',
   'regras',
   'rules',
   'efeito',
@@ -356,7 +445,7 @@ function validateCandidate(text: string): string | null {
 
   const words = t.split(' ').filter(Boolean);
   const nameWords = words.filter((w) => w !== '&');
-  if (nameWords.length > 4 || words.length > 7) return null;
+  if (nameWords.length > 6 || words.length > 8) return null;
 
   const letters = t.match(/[A-Za-zÀ-ÖØ-öø-ÿ]/g) || [];
   // A single-letter uppercase title ("N") is valid; single lowercase letters are not.
@@ -366,6 +455,10 @@ function validateCandidate(text: string): string | null {
   if (!key) return null;
   if (LABEL_KEYS.has(key)) return null;
   if (stageFromLabelKey(key) !== null) return null;
+  // Basic Energy cards print "Energia Básica" / "Basic Energy" as the card title itself,
+  // even though it is also the trainer/energy subtype label. Keep it as a valid title.
+  const isBasicEnergyTitle = /^(?:energia\s+basica|basic\s+energy)$/.test(key);
+  if (!isBasicEnergyTitle && trainerSubtypeFromLabelKey(key) !== null) return null;
   if (REJECT_PREFIX_RE.test(key)) return null;
   return t;
 }
@@ -386,7 +479,7 @@ function findMatches(text: string, pattern: RegExp): RegExpExecArray[] {
 const PREFIXED_NUMBER_RE =
   /(?:^|[^A-Za-z0-9])([A-Za-z]{2,4})\s*-?\s*(\d{1,3})\s*\/\s*([A-Za-z]{2,4})\s*-?\s*(\d{1,4})(?![A-Za-z0-9])/;
 const NUMERIC_NUMBER_RE = /(?:^|[^A-Za-z0-9])(\d{1,3})\s*\/\s*(\d{1,4})(?![A-Za-z0-9])/;
-const RELAXED_NUMBER_RE = /[0-9OoIl|]{1,3}\s*\/\s*[0-9OoIl|]{1,4}/;
+const RELAXED_NUMBER_RE = /[0-9OoIl|SsBbZz]{1,3}\s*\/\s*[0-9OoIl|SsBbZz]{1,4}/;
 const SLASHLESS_RE = /^([A-Za-z]{1,4})?\s*-?\s*(\d{1,4})$/;
 // Card text lines that carry numbers which are never a collector number (HP, weakness /
 // resistance values, attack damage, illustrator/legal lines).
@@ -504,14 +597,71 @@ function resolveNoisyEditionToken(token: string): string | null {
   if (raw.length < 2) return null;
   const direct = resolveOcrEdition(raw);
   if (direct && isKnownEditionCode(direct)) return direct;
+  // Ordinary title-case words split by the tokenizer ("Pok" from "Pokémon") must not
+  // fuzzy-match a set code ("POK" vs "POR" was one wrong character away).
+  if (/^[A-Z][a-z]{2,}$/.test(raw)) return null;
   const up = raw.toUpperCase();
   if (!/^[A-Z0-9-]+$/.test(up) || up.length < 3) return null;
+  // OCR noise glued before a short code ("FO30C" -> "30C"): a 2-letter prefix plus a
+  // known code that contains a digit (avoids matching ordinary words ending in letters).
+  if (up.length >= 4) {
+    for (const len of [4, 3]) {
+      if (up.length <= len) continue;
+      const suffix = up.slice(-len);
+      if (!/\d/.test(suffix)) continue;
+      if (isKnownEditionCode(suffix)) return suffix;
+    }
+  }
+  const sliceHits: string[] = [];
   for (const candidate of [up.slice(1), up.slice(0, -1)]) {
-    if (isKnownEditionCode(candidate)) return candidate;
-    const resolved = resolveOcrEdition(candidate);
-    if (resolved && isKnownEditionCode(resolved)) return resolved;
+    let resolved: string | null = null;
+    if (isKnownEditionCode(candidate)) resolved = candidate;
+    else {
+      const ocr = resolveOcrEdition(candidate);
+      if (ocr && isKnownEditionCode(ocr)) resolved = ocr;
+    }
+    if (resolved && !sliceHits.includes(resolved)) sliceHits.push(resolved);
+  }
+  if (sliceHits.length === 1) return sliceHits[0];
+  if (sliceHits.length > 1) {
+    // Ambiguous glued noise ("DRR" can be DR+R or D+RR): do not guess; a real code on
+    // the same line/frame will win instead.
+    const longer = sliceHits.filter((code) => code.length >= 3);
+    return longer.length === 1 ? longer[0] : null;
+  }
+  // One wrong OCR character in the set code ("MIE" -> "MEE", "DDR" -> "DLR").
+  if (up.length >= 3 && up.length <= 5) {
+    let best: string | null = null;
+    let bestDistance = 2;
+    for (const code of KNOWN_EDITION_CODES) {
+      if (code.length < 3 || code.length > 5 || Math.abs(code.length - up.length) > 1) continue;
+      const distance = levenshtein(up, code);
+      if (distance <= 1 && distance < bestDistance) {
+        best = code;
+        bestDistance = distance;
+      }
+    }
+    if (best) return best;
   }
   return null;
+}
+
+/**
+ * Basic Energy cards from Mega Evolution (MEE) print a tiny metadata line OCR mangles
+ * into "NEEN O0s", "AEED o05", "MEEYD OO8", "MELn o02", etc. Only called on short
+ * bottom-left metadata lines with a trailing collector number.
+ */
+function resolveEnergySetToken(raw: string): string | null {
+  const up = String(raw ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (up.length < 3) return null;
+  const letters = up.replace(/\d+$/, '');
+  if (letters.length < 3) return null;
+  const variants = [letters.slice(0, 3), letters.slice(0, -1), letters.slice(1)];
+  return variants.some((v) => /^[MNA][EEDL][EEDLRN]$/.test(v)) ? 'MEE' : null;
+}
+
+function looksLikeUppercaseMetadataToken(token: string): boolean {
+  return /^[A-Z][A-Z0-9]{1,4}[a-z]?$/.test(token);
 }
 
 /**
@@ -527,22 +677,28 @@ function looksLikeMetadataLine(text: string): boolean {
 }
 
 function extractEdition(lines: BoxLine[], medianH: number, hasGeometry: boolean): string | null {
-  const candidates: Array<{ value: string; score: number; order: number }> = [];
+  const candidates: Array<{ value: string; score: number; order: number; x?: number; cy?: number }> = [];
 
   for (const line of lines) {
     const pushResolved = (code: string, base: number) => {
       let score = base;
       if (isKnownEditionCode(code)) score += 12;
+      if (line.source === 'metadata') score += 8;
+      const lineCy = line.y + line.h / 2;
       if (hasGeometry) {
-        const cy = line.y + line.h / 2;
-        if (cy >= 0.76) score += 12;
-        if (cy >= 0.86) score += 8;
+        if (lineCy >= 0.62) score += 10;
         if (line.x <= 0.45) score += 10;
         if (line.h > 0 && line.h <= medianH * 1.15) score += 4;
       } else {
         score += Math.max(0, 8 - line.index);
       }
-      candidates.push({ value: code, score, order: line.index });
+      candidates.push({
+        value: code,
+        score,
+        order: line.index,
+        x: hasGeometry ? line.x : undefined,
+        cy: hasGeometry ? lineCy : undefined,
+      });
     };
     const add = (raw: string, base: number) => {
       const code = resolveOcrEdition(raw);
@@ -601,18 +757,37 @@ function extractEdition(lines: BoxLine[], medianH: number, hasGeometry: boolean)
     // Real device captures of the tiny bottom-left line glue the regulation mark / language
     // letter onto the code: "O DLRn o6o/103 O", "ODLR O6o 103O", "J DLR O60103 O".
     if (bottomBand && looksLikeMetadataLine(trimmed)) {
-      for (const token of trimmed.match(/[A-Za-z0-9-]+/g) ?? []) {
-        if (/^[0-9OoIl|]+$/.test(token)) continue;
-        const code = resolveNoisyEditionToken(token);
-        if (!code) continue;
-        pushResolved(code, 8);
-      }
+      const hasTrailingNumber = /(?:^|\s)[0-9OoIl|Ss]{3}$/.test(trimmed);
+      const metadataTokens = trimmed.match(/[A-Za-z0-9-]+/g) ?? [];
+      metadataTokens.forEach((token) => {
+        // Tokens made only of OCR digit confusions are the collector number itself
+        // ("oBO/ 103" must not fuzzy-match OBF); leave them out of the set-code scan.
+        if (/^[0-9OoIl|SsBb]+$/.test(token)) return;
+        let code: string | null = null;
+        if (hasTrailingNumber && looksLikeUppercaseMetadataToken(token)) {
+          code = resolveEnergySetToken(token);
+        }
+        const exactNoisy = resolveNoisyEditionToken(token);
+        if (!code) code = exactNoisy;
+        if (!code) {
+          const alphaPrefix = token.match(/^[A-Za-z]{3,6}/)?.[0] ?? '';
+          for (const len of [4, 3]) {
+            if (alphaPrefix.length < len) continue;
+            const prefix = alphaPrefix.slice(0, len).toUpperCase();
+            if (isKnownEditionCode(prefix)) {
+              code = prefix;
+              break;
+            }
+          }
+        }
+        if (!code) return;
+        pushResolved(code, code === 'MEE' && !exactNoisy ? 12 : 8);
+      });
     }
   }
 
-  if (candidates.length === 0) return null;
-  candidates.sort((a, b) => b.score - a.score || a.order - b.order);
-  return candidates[0].value;
+  const chosen = chooseFrontCandidate(candidates, 16);
+  return chosen ? chosen.value : null;
 }
 
 /**
@@ -647,12 +822,13 @@ function extractNumber(lines: BoxLine[], medianH: number, hasGeometry: boolean):
         if (!parsed) continue;
 
         let score = 12;
+        if (line.source === 'metadata') score += 10;
+        const lineCy = line.y + line.h / 2;
+        let metadataCoded = false;
         if (hasGeometry) {
-          const cy = line.y + line.h / 2;
-          if (line.x >= 0.45) score += 8;
-          if (line.x >= 0.6) score += 8;
-          if (cy >= 0.65) score += 10;
-          if (cy >= 0.8) score += 8;
+          const cy = lineCy;
+          if (line.x >= 0.45) score += 6;
+          if (cy >= 0.6) score += 8;
           if (line.h > 0 && line.h <= medianH * 1.15) score += 8;
           if (line.h > 0 && line.h <= medianH * 0.85) score += 4;
 
@@ -663,28 +839,57 @@ function extractNumber(lines: BoxLine[], medianH: number, hasGeometry: boolean):
           if (rest.length <= 2) score += 8;
           else if (rest.length > 10) score -= 14;
 
-          // Bottom-left metadata carrying a real edition code ("DRI 064/182",
-          // "J DLRn o82 /103"): a strong signal that this is the collector number.
-          if (cy >= 0.62 && line.x <= 0.6) {
+          // Metadata carrying a real edition code ("DRI 064/182", "J DLRn o82 /103"):
+          // a strong signal that this is a collector number.
+          if (cy >= 0.55 && line.x <= 0.6) {
             const tokens = line.text.match(/[A-Za-z0-9-]{2,8}/g) ?? [];
             const hasEdition = tokens.some((tok) => {
-              if (!/^[A-Z0-9-]+$/.test(tok)) return false;
-              const code = resolveOcrEdition(tok);
+              if (/^[0-9OoIl|]+$/.test(tok)) return false;
+              const code = resolveOcrEdition(tok) ?? resolveNoisyEditionToken(tok);
               return Boolean(code && isKnownEditionCode(code));
             });
             if (hasEdition) score += 14;
             if (line.text.trim().length <= 24) score += 6;
+            metadataCoded = hasEdition;
+          }
+          // A metadata-style line (letters + slash number) far to the right belongs to a
+          // card behind the front card in a fan (".42" raw -> normalized > .68); ignore
+          // it instead of borrowing that card's number for the front title.
+          if (
+            line.text.trim().length <= 24 &&
+            (metadataCoded || rest.length >= 2) &&
+            (line.x > 0.68 || (cy >= 0.93 && line.x >= 0.4))
+          ) {
+            return;
           }
 
           const tail = line.text
             .slice(match.index + match[0].length)
             .replace(/[^A-Za-z0-9]/g, '');
           if (tail.length <= 3) score += 3;
+          // A bare "127/128" line from the primary pass is the large printed collector
+          // number; prefer it over a tiny metadata-crop line that OCR garbled ("117/128").
+          if (line.source !== 'metadata' && /^\s*\d{1,3}\s*\/\s*\d{1,4}\s*$/.test(line.text) && cy >= 0.55) {
+            score += 10;
+          }
         } else {
           score += line.index * 3;
         }
 
-        candidates.push({ value: parsed.display, score, order: line.index });
+        const trimmedLineText = line.text.trim();
+        const standalone =
+          line.source !== 'metadata' &&
+          /^\s*\d{1,3}\s*\/\s*\d{1,4}\s*$/.test(line.text) &&
+          (!hasGeometry || lineCy >= 0.55);
+        candidates.push({
+          value: parsed.display,
+          score,
+          order: line.index,
+          x: hasGeometry ? line.x : undefined,
+          cy: hasGeometry ? lineCy : undefined,
+          standalone,
+          metadataCoded,
+        });
       }
     }
   };
@@ -708,23 +913,53 @@ function extractNumber(lines: BoxLine[], medianH: number, hasGeometry: boolean):
     // metadata where OCR drops the space between set code and number ("DNG085/159").
     const gluedMetadata =
       metadataLine || (cy >= 0.7 && line.x <= 0.55 && trimmedLine.length <= 24 && trimmedLine.includes('/'));
-    if (cy >= 0.62 && (line.x >= 0.4 || metadataLine)) {
+    const behindFanMetadata =
+      cy >= 0.93 &&
+      line.x >= 0.4 &&
+      trimmedLine.length <= 24 &&
+      /[A-Za-zÀ-ÿ]/.test(trimmedLine.replace(/[OoIl|SsBbZz]/g, ''));
+    if (cy >= 0.62 && (line.x >= 0.4 || metadataLine) && !behindFanMetadata) {
       for (const match of findMatches(line.text, RELAXED_NUMBER_RE)) {
         const token = match[0];
-        const hasConfusion = /[OoIl|]/.test(token);
+        const hasConfusion = /[OoIl|SsBb]/.test(token);
         if (!hasConfusion && !gluedMetadata) continue;
         // Never accept a partial match glued to extra digits ("1234/56" -> "234/56").
         const before = line.text[match.index - 1] ?? '';
         const after = line.text[match.index + match[0].length] ?? '';
         if (/\d/.test(before) || /\d/.test(after)) continue;
-        const fixed = token.replace(/[Oo]/g, '0').replace(/[Il|]/g, '1');
+        // A letter-starting token must start at a word boundary: "DMGnOAS/159" must not
+        // yield a bogus "S/159" -> "005/159" match from inside the noise token. A single
+        // O/I confusion char glued to digits ("DDRno77/103" -> "o77/103") is allowed.
+        const gluedConfusionPrefix = /^[OoIl|]\d{1,3}$/.test(token.split('/')[0]);
+        if (/^[A-Za-z]/.test(token) && /[A-Za-zÀ-ÿ]/.test(before) && !gluedConfusionPrefix) continue;
+        // Trailing stray letter after a 3-digit set total ("027/103O") is border noise, not
+        // an extra digit: drop it instead of turning the total into 1030.
+        let cleanedToken = token;
+        const slashAt = cleanedToken.indexOf('/');
+        if (slashAt >= 0) {
+          const denom = cleanedToken.slice(slashAt + 1);
+          if (/^\d{3}[OoIl|SsBb]$/.test(denom)) {
+            cleanedToken = `${cleanedToken.slice(0, slashAt + 1)}${denom.slice(0, 3)}`;
+          }
+        }
+        const fixed = cleanedToken
+          .replace(/[Oo]/g, '0')
+          .replace(/[Il|]/g, '1')
+          .replace(/[Ss]/g, '5')
+          .replace(/[Bb]/g, '8')
+          .replace(/[Zz]/g, '2');
         const parsed = parseCardNumber(fixed);
         if (!parsed) continue;
         let score = gluedMetadata ? 28 : 18;
-        if (line.x >= 0.55) score += 8;
-        if (cy >= 0.78) score += 8;
-        if (gluedMetadata && cy >= 0.88) score += 6;
-        candidates.push({ value: parsed.display, score, order: line.index });
+        if (line.source === 'metadata') score += 10;
+        if (cy >= 0.6) score += 6;
+        candidates.push({
+          value: parsed.display,
+          score,
+          order: line.index,
+          x: line.x,
+          cy,
+        });
       }
     }
 
@@ -779,11 +1014,45 @@ function extractNumber(lines: BoxLine[], medianH: number, hasGeometry: boolean):
       let score = baseScore;
       if (line.x >= 0.68) score += 6;
       if (cy >= 0.88) score += 6;
-      candidates.push({ value: display, score, order: line.index });
+      candidates.push({ value: display, score, order: line.index, x: line.x, cy });
     };
 
     if (cy >= 0.7 && line.x >= 0.55) {
       addSlashless(line, trimmedLine, 22);
+    }
+
+    // Tiny bottom-left metadata read by the metadata crop can normalize to cy ~0.75-0.8
+    // depending on the text extent. Accept line shaped like "NEEN O0s" / "AEED o0s" /
+    // "MEEYD OO8" (noisy set code + space + 3-digit number, S/o for 5/0).
+    if (
+      cy >= 0.55 &&
+      cy < 0.8 &&
+      line.x <= 0.45 &&
+      trimmedLine.length <= 18 &&
+      !trimmedLine.includes('/') &&
+      !NUMBER_NOISE_LINE_RE.test(trimmedLine)
+    ) {
+      const trailingDigits = trimmedLine.match(/(?:^|\s)([0-9OoIl|Ss]{2,4})$/);
+      if (trailingDigits) {
+        const token = trailingDigits[1];
+        const tokens = trimmedLine.match(/[A-Za-z0-9-]{2,8}/g) ?? [];
+        const hasEditionToken = tokens.some((tok) => {
+          if (!/^[A-Z0-9-]+$/.test(tok)) return false;
+          const code = resolveOcrEdition(tok) ?? resolveNoisyEditionToken(tok) ?? resolveEnergySetToken(tok);
+          return Boolean(code && isKnownEditionCode(code));
+        });
+        const energyMetadata = /^[0-9OoIl|Ss]{3}$/.test(token) && tokens.some(looksLikeUppercaseMetadataToken);
+        if (hasEditionToken || energyMetadata) {
+          const display = parseOcrNumber(token);
+          if (display) {
+            let score = 24;
+            if (cy >= 0.6) score += 6;
+            if (line.source === 'metadata') score += 4;
+            if (line.x <= 0.35) score += 4;
+            candidates.push({ value: display, score, order: line.index, x: line.x, cy });
+          }
+        }
+      }
     }
 
     // Modern cards (Scarlet & Violet / Mega Evolution) print the collector number at the
@@ -795,36 +1064,59 @@ function extractNumber(lines: BoxLine[], medianH: number, hasGeometry: boolean):
         const display = parseOcrNumber(match[2]);
         if (!display) return;
         let score = 24;
-        if (cy >= 0.88) score += 8;
+        if (cy >= 0.8) score += 8;
         if (line.x <= 0.35) score += 4;
         if (trimmedLine.length <= 18) score += 4;
-        candidates.push({ value: display, score, order: line.index });
+        candidates.push({ value: display, score, order: line.index, x: line.x, cy });
       };
       for (const match of findMatches(trimmedLine, EDITION_LANG_NUMBER_RE)) addMetaNumber(match);
       for (const match of findMatches(trimmedLine, EDITION_GLUED_RE)) addMetaNumber(match);
 
       if (line.x <= 0.55 && trimmedLine.length <= 18 && !NUMBER_NOISE_LINE_RE.test(trimmedLine)) {
-        const trailingDigits = trimmedLine.match(/(?:^|\s)([0-9OoIl|]{2,4})$/);
+        const trailingDigits = trimmedLine.match(/(?:^|\s)([0-9OoIl|Ss]{2,4})$/);
         if (trailingDigits) {
           const token = trailingDigits[1];
           const letters = trimmedLine.replace(/[^A-Za-zÀ-ÿ]/g, '');
           // Standalone 3-digit promo number ("079") or a line carrying a real edition code
-          // ("DLR 043"); otherwise a 2-3 digit tail is a value like "Resistência -30".
+          // ("DLR 043", "NEEN O0s" -> MEE 005); otherwise a 2-3 digit tail is a value
+          // like "Resistência -30".
           const noiseOnly = letters.replace(/[OoIl|]/g, '').length <= 1;
-          const isPromoDigits = /^[0-9OoIl|]{3}$/.test(token) && noiseOnly;
-          const hasEditionToken = (trimmedLine.match(/[A-Za-z0-9-]{2,8}/g) ?? []).some((tok) => {
+          const isPromoDigits = /^[0-9OoIl|Ss]{3}$/.test(token) && noiseOnly;
+          const trailingTokens = trimmedLine.match(/[A-Za-z0-9-]{2,8}/g) ?? [];
+          const hasEditionToken = trailingTokens.some((tok) => {
             if (!/^[A-Z0-9-]+$/.test(tok)) return false;
-            const code = resolveOcrEdition(tok);
+            const code = resolveOcrEdition(tok) ?? resolveNoisyEditionToken(tok) ?? resolveEnergySetToken(tok);
             return Boolean(code && isKnownEditionCode(code));
           });
-          if (isPromoDigits || hasEditionToken) {
+          const energyMetadata =
+            /^[0-9OoIl|Ss]{3}$/.test(token) && trailingTokens.some(looksLikeUppercaseMetadataToken);
+          if (isPromoDigits || hasEditionToken || energyMetadata) {
             const display = parseOcrNumber(token);
             if (display) {
               let score = 18;
-              if (cy >= 0.88) score += 8;
+              if (cy >= 0.8) score += 8;
               if (line.x <= 0.35) score += 4;
-              candidates.push({ value: display, score, order: line.index });
+              candidates.push({ value: display, score, order: line.index, x: line.x, cy });
             }
+          }
+        }
+      }
+    }
+
+    // Slashless promo number in the bottom-left metadata, possibly with glued noise
+    // letters ("OnDno97" -> MEP 097, "o96" -> 096): single token, short, ends in 2-3
+    // digit/confusion chars with at least one real digit.
+    if (!trimmedLine.includes('/') && line.x <= 0.45 && cy >= 0.55 && cy <= 0.8) {
+      const compact = trimmedLine.replace(/[•·*★✦◆◇]+/g, '');
+      if (compact.length <= 10 && !/\s/.test(compact) && /[A-Za-zÀ-ÿ]{2,}/.test(compact)) {
+        const tailMatch = compact.match(/(?<![0-9])([0-9OoIl|]{2,3})$/);
+        if (tailMatch && /\d/.test(tailMatch[1])) {
+          const display = parseOcrNumber(tailMatch[1]);
+          if (display) {
+            let score = 22;
+            if (cy >= 0.58) score += 4;
+            if (line.x <= 0.35) score += 4;
+            candidates.push({ value: display, score, order: line.index, x: line.x, cy });
           }
         }
       }
@@ -842,18 +1134,50 @@ function extractNumber(lines: BoxLine[], medianH: number, hasGeometry: boolean):
         const parsed = parseCardNumber(`${repaired.slice(0, 3)}/${repaired.slice(3, 6)}`);
         if (parsed) {
           let score = 26;
-          if (cy >= 0.88) score += 8;
+          if (cy >= 0.8) score += 8;
           if (line.x <= 0.35) score += 4;
           if (trimmedLine.length <= 18) score += 4;
-          candidates.push({ value: parsed.display, score, order: line.index });
+          candidates.push({ value: parsed.display, score, order: line.index, x: line.x, cy, glued: true });
+        }
+      } else if (/^\d{5}$/.test(repaired) && line.x <= 0.45 && trimmedLine.length <= 18 && !NUMBER_NOISE_LINE_RE.test(trimmedLine)) {
+        // OCR dropped the leading zero of a 3-digit collector number glued to the total
+        // ("C81103 O" -> "81103" -> 081/103).
+        const padded = `0${repaired}`;
+        const parsed = parseCardNumber(`${padded.slice(0, 3)}/${padded.slice(3)}`);
+        if (parsed) {
+          let score = 24;
+          if (cy >= 0.8) score += 8;
+          if (line.x <= 0.35) score += 4;
+          if (trimmedLine.length <= 18) score += 4;
+          candidates.push({ value: parsed.display, score, order: line.index, x: line.x, cy, glued: true });
         }
       }
     }
   }
 
-  if (candidates.length === 0) return null;
-  candidates.sort((a, b) => b.score - a.score || b.order - a.order);
-  return candidates[0].value;
+  const slashTotals = new Set(
+    candidates.filter((c) => c.value.includes('/')).map((c) => c.value.split('/')[1])
+  );
+  let filteredCandidates = candidates.filter((c) => {
+    if (c.value.includes('/')) return true;
+    return !slashTotals.has(c.value);
+  });
+  const nonGlued = filteredCandidates.filter((c) => !c.glued);
+  if (nonGlued.length > 0) {
+    const bestNonGlued = Math.max(...nonGlued.map((c) => c.score));
+    filteredCandidates = filteredCandidates.filter((c) => !c.glued || c.score > bestNonGlued + 25);
+  }
+  let pool = filteredCandidates.length > 0 ? filteredCandidates : candidates;
+  if (pool.some((c) => c.standalone)) {
+    const standaloneRows = pool.filter((c) => c.standalone);
+    pool = candidates.filter(
+      (c) =>
+        c.standalone ||
+        !standaloneRows.some((s) => Math.abs((s.cy ?? 0) - (c.cy ?? 0)) <= 0.08)
+    );
+  }
+  const chosen = chooseFrontCandidate(pool, 22);
+  return chosen ? chosen.value : null;
 }
 
 const HP_RE = /\b(\d{2,3})\s*(?:HP|PS)\b|\b(?:HP|PS)\s*[:.]?\s*(\d{2,3})\b/i;
@@ -987,6 +1311,65 @@ function uniqueNames(names: string[]): string[] {
 }
 
 /**
+ * ML Kit sometimes splits one printed line into two boxes on the same row (e.g. a long
+ * Trainer title "Treinamento de" + "Tate e Liza"). Merge adjacent same-row boxes so the
+ * complete title can be scored as a single candidate; the original fragments are kept.
+ */
+function mergeSameRowLines(lines: BoxLine[]): BoxLine[] {
+  const boxed = lines.filter((l) => l.boxed);
+  const sorted = boxed.slice().sort((a, b) => a.y - b.y || a.x - b.x);
+  const used = new Set<number>();
+  const merged: BoxLine[] = [];
+  let nextIndex = lines.length;
+  for (let i = 0; i < sorted.length; i += 1) {
+    const first = sorted[i];
+    if (used.has(first.index)) continue;
+    let text = first.text;
+    let x = first.x;
+    let y = first.y;
+    let rightEdge = first.x + first.w;
+    let h = first.h;
+    let cy = first.y + first.h / 2;
+    let count = 1;
+    let source = first.source;
+    for (let j = i + 1; j < sorted.length; j += 1) {
+      const next = sorted[j];
+      if (used.has(next.index)) continue;
+      const nextCy = next.y + next.h / 2;
+      const rowH = Math.max(h, next.h);
+      if (Math.abs(nextCy - cy) > rowH * 0.6) continue;
+      const gap = next.x - rightEdge;
+      if (gap < -0.02 || gap > Math.max(0.02, rowH * 1.6)) continue;
+      const combined = `${text} ${next.text}`.replace(/\s+/g, ' ').trim();
+      if (combined.length > 44) continue;
+      text = combined;
+      x = Math.min(x, next.x);
+      y = Math.min(y, next.y);
+      rightEdge = Math.max(rightEdge, next.x + next.w);
+      h = Math.max(h, next.h);
+      cy = y + h / 2;
+      if (next.source === 'metadata' || source === 'metadata') source = 'metadata';
+      used.add(next.index);
+      count += 1;
+    }
+    if (count > 1) {
+      merged.push({
+        index: nextIndex,
+        text,
+        x,
+        y,
+        w: rightEdge - x,
+        h,
+        boxed: true,
+        source,
+      });
+      nextIndex += 1;
+    }
+  }
+  return merged;
+}
+
+/**
  * Parses OCR lines (with optional normalized bounding boxes) into card name candidates and number.
  */
 export function parseCardLines(input: OcrLine[]): RecognizedCard {
@@ -1005,6 +1388,7 @@ export function parseCardLines(input: OcrLine[]): RecognizedCard {
     const h = Number(raw?.height);
     const boxed = [x, y, w, h].every((v) => Number.isFinite(v)) && w > 0 && h > 0;
 
+    const lineSource = raw?.source === 'metadata' ? 'metadata' : raw?.source === 'primary' ? 'primary' : null;
     rawLines.push({
       index: rawLines.length,
       text,
@@ -1013,13 +1397,15 @@ export function parseCardLines(input: OcrLine[]): RecognizedCard {
       w: boxed ? clamp(w, 0, 1) : 0,
       h: boxed ? clamp(h, 0, 1) : 0,
       boxed,
+      source: lineSource,
     });
   }
 
   const fullText = rawLines.map((l) => l.text).join('\n');
-  const boxedCount = rawLines.filter((l) => l.boxed).length;
-  const hasGeometry = rawLines.length > 0 && boxedCount >= Math.ceil(rawLines.length * 0.7);
-  const boxedLines = hasGeometry ? rawLines.filter((l) => l.boxed) : [];
+  const allLines = rawLines.concat(mergeSameRowLines(rawLines));
+  const boxedCount = allLines.filter((l) => l.boxed).length;
+  const hasGeometry = allLines.length > 0 && boxedCount >= Math.ceil(allLines.length * 0.7);
+  const boxedLines = hasGeometry ? allLines.filter((l) => l.boxed) : [];
 
   const heights = boxedLines.map((l) => l.h).filter((h) => h > 0);
   const medianH = median(heights);
@@ -1037,7 +1423,7 @@ export function parseCardLines(input: OcrLine[]): RecognizedCard {
   const edition = extractEdition(metaLines, metaMedianH, hasGeometry);
 
   const candidates: NameCandidate[] = [];
-  for (const line of rawLines) {
+  for (const line of allLines) {
     const cleaned = cleanCandidateText(line.text);
     const valid = validateCandidate(cleaned);
     if (!valid) continue;
@@ -1049,15 +1435,17 @@ export function parseCardLines(input: OcrLine[]): RecognizedCard {
 
     let score = 0;
     if (hasGeometry) {
-      const relY = clamp((line.y - minY) / span, 0, 1);
-      const posRel = 26 * clamp(1 - relY / 0.42, 0, 1);
-      const posAbs = 14 * clamp(1 - line.y / 0.55, 0, 1);
+      // Title sits in a band near the top of the card. A fan of cards peeks above it
+      // (lines at y < 0.19 from cards behind) and the card edge on the left shows lower
+      // fragments (y > 0.30), so reward proximity to the title band instead of just "higher".
+      const bandDist = Math.abs(line.y - 0.225);
+      const posScore = 30 * clamp(1 - bandDist / 0.105, 0, 1);
       const ratio = line.h > 0 ? line.h / medianH : 1;
       const sizeScore = 24 * clamp((ratio - 0.9) / 1.5, 0, 1);
       // Long lines are only a weak signal (merged "BÁSICO Nome" / rule lines are long too).
       const widthScore = 5 * clamp(line.w / maxW, 0, 1);
 
-      score = posRel + posAbs + sizeScore + widthScore;
+      score = posScore + sizeScore + widthScore;
 
       if (titleCase) score += 8;
       else if (hasLower) score += 4;

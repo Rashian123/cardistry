@@ -24,6 +24,10 @@ export type ScanFrame = {
 
 export type ScannerErrorEvent = { message: string };
 
+export type VideoProgressEvent = { positionMs: number; durationMs: number };
+
+export type VideoEndedEvent = { durationMs?: number };
+
 export type ScannerStatus = {
   ready: boolean;
   started: boolean;
@@ -35,6 +39,8 @@ export type ScannerStatus = {
   stream?: string;
   activity?: string;
   history?: string;
+  video?: boolean;
+  videoReady?: boolean;
 };
 
 export type CardScannerHandle = {
@@ -44,6 +50,8 @@ export type CardScannerHandle = {
   getStatus?: () => Promise<ScannerStatus>;
   /** Requests the camera bind if it has not started yet. */
   start?: () => Promise<void>;
+  /** Restarts the debug video from the beginning. */
+  restartVideo?: () => Promise<void>;
 };
 
 export type CardScannerProps = {
@@ -51,9 +59,15 @@ export type CardScannerProps = {
   /** When true, every analyzed frame emits `onScanResult`. Preview stays live either way. */
   active?: boolean;
   torch?: boolean;
+  /** Debug: play this video (content://, file:// or path) instead of the camera and run OCR on its frames. */
+  videoUri?: string;
+  videoPaused?: boolean;
   onScanResult?: (event: { nativeEvent: ScanFrame }) => void;
   onCameraReady?: () => void;
   onCameraError?: (event: { nativeEvent: ScannerErrorEvent }) => void;
+  onVideoProgress?: (event: { nativeEvent: VideoProgressEvent }) => void;
+  onVideoEnded?: (event: { nativeEvent: VideoEndedEvent }) => void;
+  onVideoError?: (event: { nativeEvent: ScannerErrorEvent }) => void;
 };
 
 export type CardScannerComponent = ComponentType<CardScannerProps & RefAttributes<CardScannerHandle>>;
@@ -64,6 +78,24 @@ export function isCardScannerAvailable(): boolean {
   } catch {
     return false;
   }
+}
+
+type CardScannerNativeModule = {
+  pickVideo?: () => Promise<string>;
+};
+
+/** Opens the Android video picker and resolves with the chosen URI ("" when cancelled). */
+export function pickVideoFile(): Promise<string> {
+  let mod: CardScannerNativeModule | null = null;
+  try {
+    mod = requireOptionalNativeModule('CardScanner') as CardScannerNativeModule | null;
+  } catch {
+    mod = null;
+  }
+  if (!mod || typeof mod.pickVideo !== 'function') {
+    return Promise.reject(new Error('Seletor de vídeo indisponível neste build.'));
+  }
+  return mod.pickVideo();
 }
 
 let cachedScannerView: CardScannerComponent | null | undefined;
