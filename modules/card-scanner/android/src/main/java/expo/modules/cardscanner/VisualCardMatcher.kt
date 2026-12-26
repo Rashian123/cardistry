@@ -33,7 +33,9 @@ class VisualCardMatcher(context: Context) {
     val matches: List<VisualMatch>,
     val detectionScore: Float,
     /** Normalized (0..1, upright frame) box of the detected card: x0, y0, x1, y1. */
-    val box: FloatArray
+    val box: FloatArray,
+    /** Normalized card corners (x,y pairs) in the upright frame. */
+    val quad: FloatArray
   )
 
   private val appContext = context.applicationContext
@@ -48,7 +50,19 @@ class VisualCardMatcher(context: Context) {
   private val options = Interpreter.Options().apply {
     setNumThreads(4)
   }
-  private val detector: Interpreter = Interpreter(detectorModel, options)
+  @Volatile
+  private var detectorOnNnapi = true
+  // NNAPI can fail at interpreter creation on some devices (ANEURALNETWORKS_BAD_DATA);
+  // fall back to the CPU detector instead of losing the whole visual matcher.
+  private var detectorField: Interpreter = try {
+    Interpreter(detectorModel, Interpreter.Options().apply { setUseNNAPI(true) })
+  } catch (e: Throwable) {
+    detectorOnNnapi = false
+    Log.w(TAG, "NNAPI detector init failed (${e.message}); using CPU")
+    Interpreter(detectorModel, options)
+  }
+  private val detector: Interpreter
+    get() = detectorField
   private val embedder: Interpreter = Interpreter(embedderModel, options)
   private val matcher: Interpreter = Interpreter(matcherModel, options)
 
@@ -110,7 +124,10 @@ class VisualCardMatcher(context: Context) {
 
   private var closed = false
 
-  fun detectAndMatch(bitmap: Bitmap): VisualResult? {
+  fun detectAndMatch(
+    bitmap: Bitmap,
+    onDetected: ((FloatArray) -> Unit)? = null
+  ): VisualResult? {
     if (closed || bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
     val now = SystemClock.elapsedRealtime()
     val canReuse =
@@ -137,6 +154,7 @@ class VisualCardMatcher(context: Context) {
       lastDetection = found
       lastDetectionAt = now
       reusedFrames = 0
+      onDetected?.invoke(found.keypoints.copyOf())
     }
     var embedMs = 0L
     var matchMs = 0L
@@ -182,7 +200,7 @@ class VisualCardMatcher(context: Context) {
         "Visual stages detect=${detectMs}ms(reuse=$canReuse/$reusedFrames) embed=${embedMs}ms match=${matchMs}ms flip=$flipUsed scores=${bestScores.joinToString(",") { "%.3f".format(it) }} labels=${matches.joinToString(",") { "${it.label}:${it.score}" }}"
       )
       if (matches.isEmpty()) null
-      else VisualResult(matches, detection.score, detection.box)
+      else VisualResult(matches, detection.score, detection.box, detection.keypoints)
     } finally {
       // Nothing to release: work bitmaps are reused across frames.
     }
@@ -249,7 +267,19 @@ class VisualCardMatcher(context: Context) {
     }
     detectorInputBuffer.rewind()
     detectorOutputBuffer.rewind()
-    detector.run(detectorInputBuffer, detectorOutputBuffer)
+    try {
+      detector.run(detectorInputBuffer, detectorOutputBuffer)
+    } catch (e: Exception) {
+      if (!detectorOnNnapi) throw e
+      // NNAPI not usable on this device/op set: rebuild the detector on the CPU.
+      Log.w(TAG, "NNAPI detector failed (${e.message}); falling back to CPU")
+      detectorOnNnapi = false
+      detector.close()
+      detectorField = Interpreter(detectorModel, options)
+      detectorInputBuffer.rewind()
+      detectorOutputBuffer.rewind()
+      detectorField.run(detectorInputBuffer, detectorOutputBuffer)
+    }
     detectorOutputBuffer.rewind()
     val out = detectorOutputBuffer.asFloatBuffer()
     val anchors = DETECTOR_ANCHORS
@@ -419,6 +449,8 @@ class VisualCardMatcher(context: Context) {
     private const val EMBEDDING_SIZE = 384
     private const val MAX_REUSED_FRAMES = 12
     private const val REUSE_MIN_SCORE = 0.30f
-    private const val REUSE_MAX_AGE_MS = 6000L
+    // Below one detection cycle (~700ms) so the card quad is refreshed every frame and the
+    // on-screen overlay tracks the card at the detector's max rate.
+    private const val REUSE_MAX_AGE_MS = 400L
   }
 }

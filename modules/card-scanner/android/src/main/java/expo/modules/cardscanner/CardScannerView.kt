@@ -139,6 +139,8 @@ class CardScannerView(
     }
   }
 
+  private val cardOverlay = CardOverlayView(context).apply { visibility = View.GONE }
+
   private var active = false
   private var torchEnabled = false
   private var capturePromise: Promise? = null
@@ -227,6 +229,10 @@ class CardScannerView(
       videoContainer,
       ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     )
+    addView(
+      cardOverlay,
+      ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+    )
     visualExecutor.execute {
       if (cleanedUp) return@execute
       try {
@@ -243,6 +249,7 @@ class CardScannerView(
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
     measureChild(previewView, widthMeasureSpec, heightMeasureSpec)
     measureChild(videoContainer, widthMeasureSpec, heightMeasureSpec)
+    measureChild(cardOverlay, widthMeasureSpec, heightMeasureSpec)
     val child = if (videoContainer.visibility == View.VISIBLE) videoContainer else previewView
     setMeasuredDimension(
       ViewGroup.resolveSize(child.measuredWidth, widthMeasureSpec),
@@ -253,6 +260,7 @@ class CardScannerView(
   override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
     previewView.layout(0, 0, right - left, bottom - top)
     videoContainer.layout(0, 0, right - left, bottom - top)
+    cardOverlay.layout(0, 0, right - left, bottom - top)
     updateVideoTextureLayout()
   }
 
@@ -376,6 +384,15 @@ class CardScannerView(
     active = value
   }
 
+  fun setCardOverlayEnabled(enabled: Boolean) {
+    cardOverlay.visibility = if (enabled) View.VISIBLE else View.GONE
+    scheduleForcedLayout()
+  }
+
+  fun setCardOverlayBusy(busy: Boolean) {
+    cardOverlay.setBusy(busy)
+  }
+
   fun setTorchEnabled(enabled: Boolean) {
     if (torchEnabled == enabled) return
     torchEnabled = enabled
@@ -392,6 +409,7 @@ class CardScannerView(
     if (next == videoUri) return
     val hadVideo = videoUri != null
     videoUri = next
+    cardOverlay.clearCard()
     if (next != null) {
       if (hadVideo) stopVideo() else stopCamera("A câmera foi encerrada.")
       previewView.visibility = View.GONE
@@ -999,7 +1017,13 @@ class CardScannerView(
           val matcher = visualMatcher
           if (matcher != null && !cleanedUp && !source.isRecycled) {
             val inferStartedAt = SystemClock.elapsedRealtime()
-            result = matcher.detectAndMatch(source)
+            result = matcher.detectAndMatch(source) { quad ->
+              // Show the card outline as soon as the detector finds it, without waiting for the
+              // embedding/matching stage.
+              mainExecutor.execute {
+                if (!cleanedUp && sessionActive()) cardOverlay.showCard(quad, width, height)
+              }
+            }
             Log.d(
               TAG,
               "Visual infer ${SystemClock.elapsedRealtime() - inferStartedAt}ms ${source.width}x${source.height} -> ${result?.matches?.firstOrNull()?.let { "${it.label}:${it.score}" } ?: "none"}"

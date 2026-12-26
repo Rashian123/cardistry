@@ -71,6 +71,10 @@ export type CardScannerProps = {
   /** When true, every analyzed frame emits `onScanResult`. Preview stays live either way. */
   active?: boolean;
   torch?: boolean;
+  /** Draws a card guide that adapts to the size and shape of the detected card. */
+  cardOverlay?: boolean;
+  /** Highlights the card guide while the card is being checked. */
+  cardOverlayBusy?: boolean;
   /** Debug: play this video (content://, file:// or path) instead of the camera and run OCR on its frames. */
   videoUri?: string;
   videoPaused?: boolean;

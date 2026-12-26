@@ -13,7 +13,6 @@ import {
   Text,
   TouchableOpacity,
   View,
-  type LayoutChangeEvent,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { normalizeEditionCode, parseCardNumber } from '@/lib/card-number';
@@ -38,8 +37,6 @@ import {
   type VisualCardCandidate,
 } from '@/lib/visual';
 
-const CARD_ASPECT_RATIO = 63 / 88;
-
 // A TCGdex match is trusted immediately (fast path) when its confidence score — hp/stage/
 // evolveFrom cross-checked against the OCR reading, all for free — is at least this. Lower
 // scores mean a clear structured mismatch (likely a misread number/print), so we fall back
@@ -59,29 +56,6 @@ function formatClock(ms: number): string {
   const minutes = Math.floor(total / 60);
   const seconds = total % 60;
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
-}
-
-type CardFrameRect = { left: number; top: number; width: number; height: number };
-
-/** Fits a card-shaped rectangle (63:88) centered inside the fullscreen camera area. */
-function computeCardFrame(areaWidth: number, areaHeight: number): CardFrameRect | null {
-  if (areaWidth <= 0 || areaHeight <= 0) return null;
-  const maxWidth = areaWidth * 0.84;
-  const maxHeight = areaHeight * 0.64;
-
-  let width = Math.min(maxWidth, maxHeight * CARD_ASPECT_RATIO);
-  let height = width / CARD_ASPECT_RATIO;
-  if (height > maxHeight) {
-    height = maxHeight;
-    width = height * CARD_ASPECT_RATIO;
-  }
-
-  return {
-    left: (areaWidth - width) / 2,
-    top: (areaHeight - height) / 2,
-    width,
-    height,
-  };
 }
 
 type BusyState = 'idle' | 'reading' | 'pricing';
@@ -116,7 +90,6 @@ export default function ScanScreen() {
   const [cameraStatus, setCameraStatus] = useState('');
   const [slowOpening, setSlowOpening] = useState(false);
   const [scannerKey, setScannerKey] = useState(0);
-  const [cameraLayout, setCameraLayout] = useState({ width: 0, height: 0 });
 
   const [message, setMessage] = useState<string | null>(null);
   const [scanHint, setScanHint] = useState<string | null>(null);
@@ -278,11 +251,6 @@ export default function ScanScreen() {
       };
     }, [tracker])
   );
-
-  const handleCameraLayout = useCallback((event: LayoutChangeEvent) => {
-    const { width, height } = event.nativeEvent.layout;
-    setCameraLayout((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
-  }, []);
 
   const handleCameraReady = useCallback(() => {
     setCameraError(null);
@@ -672,12 +640,10 @@ export default function ScanScreen() {
     [tracker]
   );
 
-  const frame = computeCardFrame(cameraLayout.width, cameraLayout.height);
   const scannerActive = isFocused && autoScanLoaded && autoScan && busy === 'idle';
   const cameraUsable = Boolean(permission?.granted) && SCANNER_AVAILABLE && Boolean(ScannerView);
   const scannerUsable = videoMode ? SCANNER_AVAILABLE && Boolean(ScannerView) : cameraUsable;
   const permissionGranted = Boolean(permission?.granted);
-  const cameraLayoutRef = cameraLayout;
 
   // Fallback to polling the native status so a missed `onCameraReady`/`onCameraError`
   // event can never leave the UI stuck on "Abrindo câmera...".
@@ -786,7 +752,7 @@ export default function ScanScreen() {
           </Text>
         </View>
       ) : (
-        <View style={styles.cameraWrap} onLayout={handleCameraLayout}>
+        <View style={styles.cameraWrap}>
           {isFocused && ScannerView ? (
             <ScannerView
               key={videoMode ? `video-${scannerKey}` : scannerKey}
@@ -794,6 +760,8 @@ export default function ScanScreen() {
               style={styles.camera}
               active={scannerActive}
               torch={videoMode ? false : torch}
+              cardOverlay
+              cardOverlayBusy={busy === 'pricing'}
               videoUri={videoUri ?? undefined}
               onScanResult={handleScanResult}
               onVisualMatch={handleVisualMatch}
@@ -807,43 +775,6 @@ export default function ScanScreen() {
             <View style={styles.camera} />
           )}
 
-          {frame && (
-            <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-              <View
-                style={[styles.dim, { left: 0, top: 0, width: cameraLayoutRef.width, height: frame.top }]}
-              />
-              <View
-                style={[
-                  styles.dim,
-                  {
-                    left: 0,
-                    top: frame.top + frame.height,
-                    width: cameraLayoutRef.width,
-                    height: Math.max(0, cameraLayoutRef.height - frame.top - frame.height),
-                  },
-                ]}
-              />
-              <View style={[styles.dim, { left: 0, top: frame.top, width: frame.left, height: frame.height }]} />
-              <View
-                style={[
-                  styles.dim,
-                  {
-                    left: frame.left + frame.width,
-                    top: frame.top,
-                    width: Math.max(0, cameraLayoutRef.width - frame.left - frame.width),
-                    height: frame.height,
-                  },
-                ]}
-              />
-              <View
-                style={[
-                  styles.cardFrame,
-                  { left: frame.left, top: frame.top, width: frame.width, height: frame.height },
-                  busy === 'pricing' && styles.cardFrameBusy,
-                ]}
-              />
-            </View>
-          )}
         </View>
       )}
 
@@ -1052,14 +983,6 @@ const styles = StyleSheet.create({
   unavailable: { flex: 1, padding: 24, alignItems: 'center', justifyContent: 'center', gap: 8 },
   unavailableTitle: { fontSize: 17, fontWeight: 'bold', color: '#fff' },
   unavailableText: { textAlign: 'center', color: '#dee2e6', lineHeight: 21 },
-  dim: { position: 'absolute', backgroundColor: 'rgba(0,0,0,0.52)' },
-  cardFrame: {
-    position: 'absolute',
-    borderWidth: 3,
-    borderColor: 'rgba(255,255,255,0.95)',
-    borderRadius: 16,
-  },
-  cardFrameBusy: { borderColor: '#4CAF50' },
   topBar: {
     position: 'absolute',
     top: 0,

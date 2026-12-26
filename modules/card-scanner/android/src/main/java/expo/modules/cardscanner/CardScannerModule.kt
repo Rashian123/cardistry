@@ -33,6 +33,15 @@ class CardScannerModule : Module() {
         view.setTorchEnabled(enabled ?: false)
       }
 
+      // Card-shaped guide that follows the corners of the detected card.
+      Prop("cardOverlay") { view: CardScannerView, enabled: Boolean? ->
+        view.setCardOverlayEnabled(enabled ?: false)
+      }
+
+      Prop("cardOverlayBusy") { view: CardScannerView, busy: Boolean? ->
+        view.setCardOverlayBusy(busy ?: false)
+      }
+
       // Debug source: when set (content://, file:// or absolute path), the view plays this
       // video and feeds its frames through the same OCR pipeline instead of the camera.
       Prop("videoUri") { view: CardScannerView, uri: String? ->
