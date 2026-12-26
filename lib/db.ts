@@ -25,7 +25,15 @@ export type Card = {
   notes?: string;
   image?: string;
   mypLink?: string;
+  favorite?: number;
   createdAt: string;
+};
+
+export type PriceHistoryRow = {
+  cardId: string;
+  price: number;
+  priceNM: number | null;
+  recordedAt: string;
 };
 
 let db: SQLite.SQLiteDatabase | null = null;
@@ -112,6 +120,7 @@ async function openAndMigrate() {
   await ensureColumn('image', 'TEXT');
   await ensureColumn('mypLink', 'TEXT');
   await ensureColumn('collectionId', 'TEXT');
+  await ensureColumn('favorite', 'INTEGER DEFAULT 0');
 
   // Merge rows that ended up duplicated when a corrected collector number kept the old
   // id (e.g. Rotom-034-103 and Rotom-034-1030 both saved as 034/103).
@@ -421,6 +430,36 @@ export async function recordPriceHistory(cardId: string, price: number, priceNM?
     'INSERT INTO price_history (cardId, price, priceNM) VALUES (?, ?, ?)',
     [cardId, price, priceNM || null]
   );
+}
+
+/** Price history of a single card, oldest first (used by the card price chart). */
+export async function getPriceHistory(cardId: string): Promise<PriceHistoryRow[]> {
+  await initDB();
+  return db!.getAllAsync<PriceHistoryRow>(
+    'SELECT cardId, price, priceNM, recordedAt FROM price_history WHERE cardId = ? ORDER BY recordedAt ASC',
+    [cardId]
+  );
+}
+
+/** Full price history (all cards), oldest first (used by the stats screens). */
+export async function getAllPriceHistory(): Promise<PriceHistoryRow[]> {
+  await initDB();
+  return db!.getAllAsync<PriceHistoryRow>(
+    'SELECT cardId, price, priceNM, recordedAt FROM price_history ORDER BY recordedAt ASC'
+  );
+}
+
+// ---------- Favorites ----------
+
+export async function setCardFavorite(id: string, favorite: boolean): Promise<void> {
+  await initDB();
+  await db!.runAsync('UPDATE cards SET favorite = ? WHERE id = ?', [favorite ? 1 : 0, id]);
+}
+
+export async function getFavoriteCards(): Promise<Card[]> {
+  await initDB();
+  const rows = await db!.getAllAsync<Card>('SELECT * FROM cards WHERE favorite = 1 ORDER BY createdAt DESC');
+  return rows.map((r) => ({ ...r, foil: Boolean(r.foil) }));
 }
 
 // ---------- Collections ----------

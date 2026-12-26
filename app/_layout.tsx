@@ -18,13 +18,10 @@ function ThemedStack() {
           contentStyle: { backgroundColor: isDark ? '#0F172A' : '#fff' },
         }}
       >
-        <Stack.Screen name="index" options={{ headerShown: false }} />
-        <Stack.Screen name="home" options={{ headerShown: false }} />
-        <Stack.Screen name="scan" options={{ headerShown: false }} />
+        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="menu" options={{ title: 'Menu' }} />
         <Stack.Screen name="manual" options={{ title: 'Adicionar carta' }} />
-        <Stack.Screen name="collection" options={{ title: 'Coleção' }} />
-        <Stack.Screen name="collections" options={{ title: 'Coleções' }} />
+        <Stack.Screen name="collection" options={{ headerShown: false }} />
         <Stack.Screen name="search" options={{ title: 'Buscar' }} />
         <Stack.Screen name="token" options={{ title: 'Token MYP Cards' }} />
         <Stack.Screen name="debug-video" options={{ title: 'Vídeo de teste' }} />

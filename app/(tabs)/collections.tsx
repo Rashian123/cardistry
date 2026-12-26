@@ -109,7 +109,7 @@ export default function CollectionsScreen() {
       <FlatList
         data={collections}
         keyExtractor={(item) => item.id}
-        contentContainerStyle={styles.list}
+        contentContainerStyle={[styles.list, { paddingBottom: 120 }]}
         ListHeaderComponent={
           <TouchableOpacity
             style={[styles.item, { backgroundColor: colors.surface, borderColor: colors.border }]}

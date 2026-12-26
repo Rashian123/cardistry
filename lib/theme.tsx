@@ -15,8 +15,10 @@ export const colors = {
     border: '#E9ECEF',
     primary: '#E63946',
     primaryText: '#FFFFFF',
+    primarySoft: '#FCE9EB',
     destructive: '#DC2626',
     success: '#1B7A3D',
+    gainSoft: '#E8F5EC',
   },
   dark: {
     background: '#0F172A',
@@ -27,8 +29,10 @@ export const colors = {
     border: 'rgba(255,255,255,0.08)',
     primary: '#E63946',
     primaryText: '#FFFFFF',
+    primarySoft: 'rgba(230,57,70,0.18)',
     destructive: '#DC2626',
     success: '#4ADE80',
+    gainSoft: 'rgba(74,222,128,0.12)',
   },
 };
 
