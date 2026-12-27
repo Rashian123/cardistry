@@ -38,6 +38,8 @@ export default function HomeScreen() {
   const totalValue = cards.reduce((sum, c) => sum + (c.price || 0) * (c.quantity || 1), 0);
   const mostCollected = topByQuantity(cards, 3);
   const mostValuable = topByValue(cards, 3);
+  // Fan of the top-3 most valuable cards that actually have an image saved.
+  const fanCards = mostValuable.filter((c) => c.image).slice(0, 3);
   const empty = cards.length === 0;
 
   return (
@@ -161,57 +163,55 @@ export default function HomeScreen() {
 
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.moversScroll}>
             <View style={[styles.featureCard, { backgroundColor: colors.primarySoft }]}>
-              <Text style={[styles.featureTitle, { color: colors.text }]}>Mais colecionadas</Text>
-              <Text style={[styles.featureSubtitle, { color: colors.muted }]}>Por quantidade</Text>
-              {mostCollected.length > 0 ? (
+              <Text style={[styles.featureTitle, { color: colors.text }]}>Mais valiosas</Text>
+              <Text style={[styles.featureSubtitle, { color: colors.muted }]}>Por valor estimado</Text>
+              {fanCards.length > 0 ? (
                 <View style={styles.fan}>
-                  {mostCollected.map((c, i) =>
-                    c.image ? (
-                      <Image
-                        key={c.id}
-                        source={{ uri: c.image }}
-                        style={[
-                          styles.fanImage,
-                          { left: i * 34, transform: [{ rotate: `${(i - 1) * 9}deg` }], zIndex: 3 - i },
-                        ]}
-                        resizeMode="contain"
-                      />
-                    ) : null
-                  )}
+                  {fanCards.map((c, i) => (
+                    <Image
+                      key={c.id}
+                      source={{ uri: c.image as string }}
+                      style={[
+                        styles.fanImage,
+                        { left: i * 34, transform: [{ rotate: `${(i - 1) * 9}deg` }], zIndex: 3 - i },
+                      ]}
+                      resizeMode="contain"
+                    />
+                  ))}
                 </View>
               ) : (
                 <View style={styles.fan}>
                   <MaterialIcons name="style" size={40} color={colors.muted} />
                 </View>
               )}
-              {mostCollected.map((c, i) => (
+              {mostValuable.map((c, i) => (
                 <View key={c.id} style={styles.rankRow}>
                   <Text style={[styles.rankIndex, { color: colors.muted }]}>{i + 1}</Text>
                   <Text style={[styles.rankName, { color: colors.text }]} numberOfLines={1}>
                     {c.name}
                   </Text>
-                  <Text style={[styles.rankValue, { color: colors.text }]}>{c.quantity || 1}x</Text>
+                  <Text style={[styles.rankValue, { color: colors.text }]}>{formatBRL((c.price || 0) * (c.quantity || 1))}</Text>
                 </View>
               ))}
             </View>
 
             <View style={[styles.featureCard, { backgroundColor: colors.gainSoft }]}>
-              <Text style={[styles.featureTitle, { color: colors.text }]}>Mais valiosas</Text>
-              <Text style={[styles.featureSubtitle, { color: colors.muted }]}>Por valor estimado</Text>
+              <Text style={[styles.featureTitle, { color: colors.text }]}>Mais colecionadas</Text>
+              <Text style={[styles.featureSubtitle, { color: colors.muted }]}>Por quantidade</Text>
               <View style={styles.fanSpacer} />
-              {mostValuable.length > 0 ? (
-                mostValuable.map((c, i) => (
+              {mostCollected.length > 0 ? (
+                mostCollected.map((c, i) => (
                   <View key={c.id} style={styles.rankRow}>
                     <Text style={[styles.rankIndex, { color: colors.muted }]}>{i + 1}</Text>
                     <Text style={[styles.rankName, { color: colors.text }]} numberOfLines={1}>
                       {c.name}
                     </Text>
-                    <Text style={[styles.rankValue, { color: colors.text }]}>{formatBRL((c.price || 0) * (c.quantity || 1))}</Text>
+                    <Text style={[styles.rankValue, { color: colors.text }]}>{c.quantity || 1}x</Text>
                   </View>
                 ))
               ) : (
                 <View style={styles.rankEmpty}>
-                  <Text style={[styles.rankEmptyText, { color: colors.muted }]}>Sem preços salvos ainda.</Text>
+                  <Text style={[styles.rankEmptyText, { color: colors.muted }]}>Sem cartas repetidas ainda.</Text>
                 </View>
               )}
             </View>

@@ -15,13 +15,16 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { MaterialIcons } from '@expo/vector-icons';
 import { normalizeEditionCode, parseCardNumber } from '@/lib/card-number';
 import { addToCollection, getSetting, recordPriceHistory, setSetting, undoAddToCollection } from '@/lib/db';
+import { getUsdBrlRate, usdToBrl } from '@/lib/exchange';
 import { parseCardLines } from '@/lib/ocr';
 import { enqueuePriceUpdate, subscribePriceUpdates } from '@/lib/price-updates';
 import { fetchPrice, MYP_CARDS_URL, type PriceData } from '@/lib/prices';
 import { CardScanTracker, type ScanCandidate } from '@/lib/scan-engine';
 import { checkCardInTcgdex, tcgdexPreviewImage } from '@/lib/tcgdex';
+import { useTheme } from '@/lib/theme';
 import {
   getCardScannerView,
   isCardScannerAvailable,
@@ -42,6 +45,11 @@ import {
 // scores mean a clear structured mismatch (likely a misread number/print), so we fall back
 // to the slower MYP confirmation instead of trusting the match blindly.
 const CONFIDENCE_FAST_PATH = 60;
+
+// Popup notes: the searching note is replaced by the USD estimate as soon as the daily
+// USD->BRL rate is available; both are cleared when the real MYP Cards price arrives.
+const NOTE_SEARCHING_MYP = 'Buscando preço no MYP Cards...';
+const NOTE_USD_ESTIMATE = 'Estimativa em R$ (câmbio USD) — aguardando preço do MYP Cards...';
 
 const SCANNER_AVAILABLE = isCardScannerAvailable();
 const ScannerView = getCardScannerView();
@@ -73,6 +81,7 @@ export default function ScanScreen() {
   const isFocused = useIsFocused();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { colors } = useTheme();
   const [permission, requestPermission] = useCameraPermissions();
   const scannerRef = useRef<CardScannerHandle>(null);
   const [tracker] = useState(() => new CardScanTracker());
@@ -110,6 +119,12 @@ export default function ScanScreen() {
 
   useEffect(() => {
     getSetting('defaultCollectionId').then((v) => { defaultCollectionRef.current = v || null; }).catch(() => {});
+  }, []);
+
+  // Pre-warm the daily USD->BRL rate so the "carta adicionada" popup can show an immediate
+  // estimate (TCGdex USD price × rate) while the MYP price runs in the background queue.
+  useEffect(() => {
+    void getUsdBrlRate();
   }, []);
 
   // Load persisted auto-scan setting (default: enabled).
@@ -176,7 +191,7 @@ export default function ScanScreen() {
               ? 'MYP Cards offline — usei o último preço salvo em cache.'
               : price == null
                 ? 'Sem estoque no MYP Cards agora.'
-                : prev.note === 'Buscando preço no MYP Cards...'
+                : prev.note === NOTE_SEARCHING_MYP || prev.note === NOTE_USD_ESTIMATE
                   ? null
                   : prev.note;
             return {
@@ -363,6 +378,8 @@ export default function ScanScreen() {
       editionCode: string;
       setName: string;
       image: string | null;
+      /** TCGdex/TCGplayer market price in USD — shown as an R$ estimate until MYP responds. */
+      usdPrice?: number | null;
     }) => {
       const cardId =
         params.cardId ??
@@ -380,7 +397,7 @@ export default function ScanScreen() {
         number: params.storedNumber,
         price: null,
         image: params.image,
-        note: 'Buscando preço no MYP Cards...',
+        note: NOTE_SEARCHING_MYP,
       });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       void enqueuePriceUpdate(cardId, {
@@ -388,6 +405,21 @@ export default function ScanScreen() {
         number: params.storedNumber,
         edition: params.editionCode || undefined,
       });
+      // Immediate USD-based estimate (TCGdex market price × daily USD->BRL rate) so the
+      // popup shows a price right away instead of waiting on the MYP rate-limit queue.
+      const usd = params.usdPrice;
+      if (usd != null && usd > 0) {
+        void (async () => {
+          const rate = await getUsdBrlRate();
+          if (!rate) return;
+          const estimate = usdToBrl(usd, rate.rate);
+          setLastAdded((prev) =>
+            prev && prev.cardId === cardId && prev.price == null
+              ? { ...prev, price: estimate, note: NOTE_USD_ESTIMATE }
+              : prev
+          );
+        })();
+      }
     },
     []
   );
@@ -457,6 +489,7 @@ export default function ScanScreen() {
             editionCode,
             setName: editionCode || check.card.setName || '—',
             image: tcgdexPreviewImage(check.card),
+            usdPrice: check.card.usdPrice,
           });
           return;
         }
@@ -782,9 +815,9 @@ export default function ScanScreen() {
       <View style={[styles.topBar, { paddingTop: insets.top + 8 }]} pointerEvents="box-none">
         <TouchableOpacity
           style={styles.menuButton}
-          onPress={() => router.push('/menu')}
+          onPress={() => router.push('/')}
           accessibilityRole="button"
-          accessibilityLabel="Abrir menu"
+          accessibilityLabel="Menu principal"
         >
           <Text style={styles.menuButtonIcon}>☰</Text>
         </TouchableOpacity>
@@ -921,30 +954,34 @@ export default function ScanScreen() {
             },
           ]}
         >
-          <View style={styles.popup}>
+          <View style={[styles.popup, { backgroundColor: colors.card, borderColor: colors.border }]}>
             <TouchableOpacity activeOpacity={0.92} style={styles.popupContent} onPress={dismissPopup}>
               {lastAdded.image ? (
-                <Image source={{ uri: lastAdded.image }} style={styles.popupImage} resizeMode="contain" />
+                <Image
+                  source={{ uri: lastAdded.image }}
+                  style={[styles.popupImage, { backgroundColor: colors.surface }]}
+                  resizeMode="contain"
+                />
               ) : (
-                <View style={styles.popupPlaceholder}>
-                  <Text style={styles.popupPlaceholderText}>✓</Text>
+                <View style={[styles.popupPlaceholder, { backgroundColor: colors.gainSoft }]}>
+                  <Text style={[styles.popupPlaceholderText, { color: colors.success }]}>✓</Text>
                 </View>
               )}
               <View style={styles.popupInfo}>
-                <Text style={styles.popupBadge}>✓ CARTA ADICIONADA</Text>
-                <Text style={styles.popupName} numberOfLines={1}>
+                <Text style={[styles.popupBadge, { color: colors.success }]}>✓ CARTA ADICIONADA</Text>
+                <Text style={[styles.popupName, { color: colors.text }]} numberOfLines={1}>
                   {lastAdded.name}
                 </Text>
-                <Text style={styles.popupMeta}>
+                <Text style={[styles.popupMeta, { color: colors.primary }]}>
                   {lastAdded.number} •{' '}
-                  {lastAdded.price == null && lastAdded.note === 'Buscando preço no MYP Cards...'
+                  {lastAdded.price == null && lastAdded.note === NOTE_SEARCHING_MYP
                     ? 'buscando preço…'
                     : formatBRL(lastAdded.price)}
                 </Text>
-                {lastAdded.note ? <Text style={styles.popupNote}>{lastAdded.note}</Text> : null}
-                <Text style={styles.popupAttribution}>
+                {lastAdded.note ? <Text style={[styles.popupNote, { color: colors.muted }]}>{lastAdded.note}</Text> : null}
+                <Text style={[styles.popupAttribution, { color: colors.muted }]}>
                   Preços por{' '}
-                  <Text style={styles.popupLink} onPress={() => Linking.openURL(MYP_CARDS_URL)}>
+                  <Text style={[styles.popupLink, { color: colors.primary }]} onPress={() => Linking.openURL(MYP_CARDS_URL)}>
                     MYP Cards
                   </Text>
                 </Text>
@@ -957,7 +994,7 @@ export default function ScanScreen() {
               accessibilityRole="button"
               accessibilityLabel="Cancelar adição da carta"
             >
-              <Text style={styles.popupCloseText}>🗑</Text>
+              <MaterialIcons name="delete" size={20} color="#FFFFFF" />
             </TouchableOpacity>
           </View>
         </Animated.View>
@@ -1096,11 +1133,9 @@ const styles = StyleSheet.create({
   },
   popup: {
     position: 'relative',
-    backgroundColor: '#fff',
     borderRadius: 16,
     padding: 12,
     borderWidth: 1,
-    borderColor: '#e7f5ec',
     shadowColor: '#000',
     shadowOpacity: 0.28,
     shadowRadius: 12,
@@ -1115,34 +1150,27 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 8,
     right: 8,
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: '#DC2626',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  popupCloseText: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '700',
-    lineHeight: 18,
-  },
-  popupImage: { width: 52, height: 72, borderRadius: 6, backgroundColor: '#f1f3f5' },
+  popupImage: { width: 52, height: 72, borderRadius: 6 },
   popupPlaceholder: {
     width: 52,
     height: 72,
     borderRadius: 6,
-    backgroundColor: '#e7f5ec',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  popupPlaceholderText: { fontSize: 26, color: '#1b7a3d', fontWeight: '800' },
-  popupInfo: { flex: 1, paddingRight: 26 },
-  popupBadge: { fontSize: 10, fontWeight: '800', color: '#1b7a3d', letterSpacing: 0.7 },
-  popupName: { fontSize: 16, fontWeight: '800', color: '#212529', marginTop: 2 },
-  popupMeta: { fontSize: 13, fontWeight: '700', color: '#E63946', marginTop: 2 },
-  popupNote: { fontSize: 11, color: '#6c757d', marginTop: 2 },
-  popupAttribution: { fontSize: 10, color: '#adb5bd', marginTop: 4 },
-  popupLink: { color: '#E63946', textDecorationLine: 'underline' },
+  popupPlaceholderText: { fontSize: 26, fontWeight: '800' },
+  popupInfo: { flex: 1, paddingRight: 44 },
+  popupBadge: { fontSize: 10, fontWeight: '800', letterSpacing: 0.7 },
+  popupName: { fontSize: 16, fontWeight: '800', marginTop: 2 },
+  popupMeta: { fontSize: 13, fontWeight: '700', marginTop: 2 },
+  popupNote: { fontSize: 11, marginTop: 2 },
+  popupAttribution: { fontSize: 10, marginTop: 4 },
+  popupLink: { textDecorationLine: 'underline' },
 });

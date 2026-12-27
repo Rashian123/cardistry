@@ -95,6 +95,31 @@ function asCount(value: unknown): number | null {
   return Number.isFinite(num) && num > 0 ? num : null;
 }
 
+/**
+ * TCGplayer market price (USD) from the detail response's `pricing.tcgplayer` block, used
+ * for the instant USD->BRL estimate in the scan popup. Prefers the regular ("normal")
+ * printing; falls back to any other variant, then to mid prices when market is missing.
+ */
+function extractUsdPrice(obj: Record<string, unknown>): number | null {
+  const tcgplayer = asRecord(asRecord(obj.pricing)?.tcgplayer);
+  if (!tcgplayer) return null;
+  const variants: Record<string, unknown>[] = [];
+  const normal = asRecord(tcgplayer.normal);
+  if (normal) variants.push(normal);
+  for (const [key, value] of Object.entries(tcgplayer)) {
+    if (key === 'normal' || key === 'unit' || key === 'updated') continue;
+    const variant = asRecord(value);
+    if (variant) variants.push(variant);
+  }
+  for (const field of ['marketPrice', 'midPrice'] as const) {
+    for (const variant of variants) {
+      const price = Number(variant[field]);
+      if (Number.isFinite(price) && price > 0) return price;
+    }
+  }
+  return null;
+}
+
 function cardFromSetResponse(data: unknown, fallbackSetId: string): TcgdexCard | null {
   const obj = asRecord(data);
   if (!obj || typeof obj.name !== 'string' || typeof obj.localId !== 'string') return null;
@@ -117,6 +142,7 @@ function cardFromSetResponse(data: unknown, fallbackSetId: string): TcgdexCard |
     illustrator: typeof obj.illustrator === 'string' ? obj.illustrator : null,
     setOfficialCount: asCount(cardCount?.official),
     setTotalCount: asCount(cardCount?.total),
+    usdPrice: extractUsdPrice(obj),
   };
 }
 
@@ -152,11 +178,11 @@ function cacheNumberKey(number: string): string {
 
 function cacheKey(name: string, number: string, edition?: string | null): string {
   const ed = String(edition ?? '').trim().toUpperCase();
-  return `tcgdex:check:v3:${ed}|${cacheNumberKey(number)}|${normalizeKey(name)}`;
+  return `tcgdex:check:v4:${ed}|${cacheNumberKey(number)}|${normalizeKey(name)}`;
 }
 
 function genericCacheKey(name: string, number: string): string {
-  return `tcgdex:check:v3:|${cacheNumberKey(number)}|${normalizeKey(name)}`;
+  return `tcgdex:check:v4:|${cacheNumberKey(number)}|${normalizeKey(name)}`;
 }
 
 /** True when a cached found card belongs to the requested edition (or no edition was given). */

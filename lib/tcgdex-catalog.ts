@@ -23,6 +23,8 @@ export type TcgdexCard = {
   /** Printed set totals from the set metadata (official = regular print total, total = with secrets). */
   setOfficialCount?: number | null;
   setTotalCount?: number | null;
+  /** TCGdex/TCGplayer market price in USD (direct detail lookup only) — instant BRL estimate until MYP responds. */
+  usdPrice?: number | null;
 };
 
 /** OCR-readable fields used to cross-check a catalog match without any extra request. */
