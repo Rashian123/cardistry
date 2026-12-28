@@ -20,3 +20,6 @@ web-build/
 
 # Local Expo module native build output
 modules/*/android/build/
+
+# Local Expo module SwiftPM scratch output
+modules/*/.build/

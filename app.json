@@ -28,7 +28,8 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Permitir acesso à câmera para escanear cartas Pokémon"
+          "cameraPermission": "Permitir acesso à câmera para escanear cartas Pokémon",
+          "barcodeScannerEnabled": false
         }
       ]
     ],
