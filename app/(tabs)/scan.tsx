@@ -16,12 +16,12 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
-import { normalizeEditionCode, parseCardNumber } from '@/lib/card-number';
+import { normalizeEditionCode, normalizeKey, parseCardNumber } from '@/lib/card-number';
 import { addToCollection, getSetting, recordPriceHistory, setSetting, undoAddToCollection } from '@/lib/db';
-import { getUsdBrlRate, usdToBrl } from '@/lib/exchange';
+import { getCachedUsdBrlRate, getUsdBrlRate, usdToBrl } from '@/lib/exchange';
 import { parseCardLines } from '@/lib/ocr';
-import { enqueuePriceUpdate, subscribePriceUpdates } from '@/lib/price-updates';
-import { fetchPrice, MYP_CARDS_URL, type PriceData } from '@/lib/prices';
+import { enqueuePriceUpdate } from '@/lib/price-updates';
+import { fetchPrice, getCachedMypPrice, MYP_CARDS_URL, type PriceData } from '@/lib/prices';
 import { CardScanTracker, type ScanCandidate } from '@/lib/scan-engine';
 import { checkCardInTcgdex, tcgdexPreviewImage } from '@/lib/tcgdex';
 import { useTheme } from '@/lib/theme';
@@ -39,6 +39,7 @@ import {
   VISUAL_FEED_FLOOR,
   type VisualCardCandidate,
 } from '@/lib/visual';
+import { PREMIUM_FEATURE_NAME } from '@/lib/brand';
 
 // A TCGdex match is trusted immediately (fast path) when its confidence score — hp/stage/
 // evolveFrom cross-checked against the OCR reading, all for free — is at least this. Lower
@@ -46,10 +47,12 @@ import {
 // to the slower MYP confirmation instead of trusting the match blindly.
 const CONFIDENCE_FAST_PATH = 60;
 
-// Popup notes: the searching note is replaced by the USD estimate as soon as the daily
-// USD->BRL rate is available; both are cleared when the real MYP Cards price arrives.
-const NOTE_SEARCHING_MYP = 'Buscando preço no MYP Cards...';
-const NOTE_USD_ESTIMATE = 'Estimativa em R$ (câmbio USD) — aguardando preço do MYP Cards...';
+// Popup notes: the "carta adicionada" popup only shows the instant USD->BRL estimate
+// (TCGdex market price x daily rate); the authoritative MYP Cards price is fetched in the
+// background and shown later in the collection/card screens.
+const NOTE_ESTIMATING = 'Calculando estimativa em R$ (câmbio USD)...';
+const NOTE_USD_ESTIMATE = 'Estimativa em R$ (câmbio USD) — preço MYP Cards na coleção.';
+const NOTE_NO_USD_ESTIMATE = 'Sem estimativa em USD — preço MYP Cards na coleção.';
 
 const SCANNER_AVAILABLE = isCardScannerAvailable();
 const ScannerView = getCardScannerView();
@@ -66,6 +69,104 @@ function formatClock(ms: number): string {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
+// One popup per physical card presentation: once a card is handled (added or being
+// confirmed by MYP), any later OCR/visual reading of the same card while it remains in
+// view is ignored — even if the OCR title/number varies slightly between frames.
+const HANDLED_CARD_LEAVE_MS = 2000;
+
+type HandledAlias = { name?: string | null; number?: string | null; edition?: string | null };
+
+type HandledCard = {
+  id: string;
+  canonicalKey: string | null;
+  nameKeys: Set<string>;
+  baseNumbers: Set<string>;
+  editions: Set<string>;
+  lastSeenAt: number;
+  pending: boolean;
+};
+
+function canonicalBaseNumber(canonical: string): string {
+  const slash = canonical.indexOf('/');
+  if (slash >= 0) return canonical.slice(0, slash);
+  const match = canonical.match(/^([a-z]+)?(\d+)$/);
+  if (match) return `${match[1] ?? ''}${match[2]}`;
+  return canonical;
+}
+
+function baseNumbersClose(a: string, b: string): boolean {
+  if (a === b) return true;
+  const digitsA = a.replace(/^[a-z]+/i, '');
+  const digitsB = b.replace(/^[a-z]+/i, '');
+  if (!/^\d+$/.test(digitsA) || !/^\d+$/.test(digitsB)) return false;
+  const width = Math.max(digitsA.length, digitsB.length);
+  const pa = digitsA.padStart(width, '0');
+  const pb = digitsB.padStart(width, '0');
+  let diff = 0;
+  for (let i = 0; i < width; i += 1) {
+    if (pa[i] !== pb[i]) diff += 1;
+    if (diff > 1) return false;
+  }
+  return diff === 1;
+}
+
+function addHandledAlias(entry: HandledCard, alias: HandledAlias): void {
+  if (alias.name) {
+    const nameKey = normalizeKey(alias.name);
+    if (nameKey) entry.nameKeys.add(nameKey);
+  }
+  if (alias.number) {
+    const parsed = parseCardNumber(alias.number);
+    const canonical = parsed?.canonical ?? alias.number.trim().toLowerCase();
+    if (canonical) entry.baseNumbers.add(canonicalBaseNumber(canonical));
+  }
+  if (alias.edition) {
+    const edition = normalizeEditionCode(alias.edition);
+    if (edition) entry.editions.add(edition);
+  }
+}
+
+function editionsCompatibleForHandled(a: string, b: string): boolean {
+  if (!a || !b) return true;
+  if (a === b || a.includes(b) || b.includes(a)) return true;
+  // One-character OCR slip (e.g. "DR" vs "DLR"), but never a digit change (SV1 vs SV2).
+  if (Math.abs(a.length - b.length) === 1) {
+    const [shorter, longer] = a.length < b.length ? [a, b] : [b, a];
+    let i = 0;
+    for (const ch of longer) {
+      if (i < shorter.length && ch === shorter[i]) i += 1;
+    }
+    if (i === shorter.length) return true;
+  }
+  return false;
+}
+
+function handledEditionCompatible(entry: HandledCard, edition?: string | null): boolean {
+  const target = normalizeEditionCode(edition);
+  if (!target) return true;
+  if (entry.editions.size === 0) return true;
+  for (const known of entry.editions) {
+    if (editionsCompatibleForHandled(known, target)) return true;
+  }
+  return false;
+}
+
+function handledMatchesIdentity(
+  entry: HandledCard,
+  identity: { nameKey?: string | null; numberKey?: string | null; edition?: string | null },
+  now: number
+): boolean {
+  if (now - entry.lastSeenAt > HANDLED_CARD_LEAVE_MS) return false;
+  const base = identity.numberKey ? canonicalBaseNumber(identity.numberKey) : null;
+  const numberMatch = Boolean(base && [...entry.baseNumbers].some((known) => baseNumbersClose(known, base)));
+  const nameMatch = Boolean(identity.nameKey && entry.nameKeys.has(identity.nameKey));
+  // Same name + same collector number while still in view is the same physical card, even
+  // if the tiny printed set code was read differently on that frame.
+  if (nameMatch && (numberMatch || !base || entry.baseNumbers.size === 0)) return true;
+  if (numberMatch) return handledEditionCompatible(entry, identity.edition);
+  return false;
+}
+
 type BusyState = 'idle' | 'reading' | 'pricing';
 
 type LastAdded = {
@@ -73,6 +174,7 @@ type LastAdded = {
   name: string;
   number: string;
   price: number | null;
+  pricePending: boolean;
   image: string | null;
   note: string | null;
 };
@@ -104,9 +206,37 @@ export default function ScanScreen() {
   const [scanHint, setScanHint] = useState<string | null>(null);
   const scanHintRef = useRef<string | null>(null);
   const [lastAdded, setLastAdded] = useState<LastAdded | null>(null);
+  const [popupKey, setPopupKey] = useState(0);
+  const popupTokenRef = useRef(0);
   const popAnim = useRef(new Animated.Value(0)).current;
   const cancelingRef = useRef(false);
   const visualLogRef = useRef<{ label: string; at: number } | null>(null);
+  const handledCardsRef = useRef<Map<string, HandledCard>>(new Map());
+  const handledSeqRef = useRef(0);
+  // Active scanning clock: advances only while the scanner is idle and frames are being
+  // processed. Pausing it during a lookup (busy) ensures a card held in front of the camera
+  // is never "forgotten" just because TCGdex/DB work took longer than the leave timeout.
+  const scanClockRef = useRef({ value: 0, last: Date.now(), running: true });
+  const scanNow = useCallback((): number => {
+    const clock = scanClockRef.current;
+    if (clock.running) {
+      const wall = Date.now();
+      clock.value += Math.max(0, wall - clock.last);
+      clock.last = wall;
+    }
+    return clock.value;
+  }, []);
+  const pauseScanClock = useCallback((): void => {
+    scanNow();
+    scanClockRef.current.running = false;
+  }, [scanNow]);
+  const resumeScanClock = useCallback((): void => {
+    scanClockRef.current.last = Date.now();
+    scanClockRef.current.running = true;
+  }, []);
+  const resetScanClock = useCallback((): void => {
+    scanClockRef.current = { value: 0, last: Date.now(), running: true };
+  }, []);
 
   // Debug-video mode: when a video URI is saved in settings, the scanner plays that video
   // instead of the camera and runs the same OCR/scan pipeline on its frames.
@@ -153,9 +283,13 @@ export default function ScanScreen() {
     return () => clearTimeout(timer);
   }, [message]);
 
-  // Pop-in animation for the "carta adicionada" confirmation.
+  // Pop-in animation for the "carta adicionada" confirmation. Keyed only on popupKey
+  // (incremented when a new card is added), so in-place content updates (e.g. the USD
+  // estimate arriving) never restart the animation or reset the auto-dismiss timer.
   useEffect(() => {
-    if (!lastAdded) return;
+    if (popupKey === 0) return;
+    const token = popupKey;
+    popAnim.stopAnimation();
     popAnim.setValue(0);
     Animated.spring(popAnim, {
       toValue: 1,
@@ -165,59 +299,140 @@ export default function ScanScreen() {
     }).start();
 
     const timer = setTimeout(() => {
+      if (popupTokenRef.current !== token) return;
       Animated.timing(popAnim, {
         toValue: 0,
         duration: 220,
         easing: Easing.in(Easing.ease),
         useNativeDriver: true,
       }).start(({ finished }) => {
-        if (finished) setLastAdded(null);
+        if (finished && popupTokenRef.current === token) setLastAdded(null);
       });
     }, 4200);
 
     return () => clearTimeout(timer);
-  }, [lastAdded, popAnim]);
+  }, [popupKey, popAnim]);
 
-  // Update the "carta adicionada" popup when the background MYP price request finishes.
-  useEffect(
-    () =>
-      subscribePriceUpdates(({ cardId, result }) => {
-        setLastAdded((prev) => {
-          if (!prev || prev.cardId !== cardId) return prev;
-          if (result.status === 'ok') {
-            const data = result.data;
-            const price = data.minPrice ?? null;
-            const note = data.stale
-              ? 'MYP Cards offline — usei o último preço salvo em cache.'
-              : price == null
-                ? 'Sem estoque no MYP Cards agora.'
-                : prev.note === NOTE_SEARCHING_MYP || prev.note === NOTE_USD_ESTIMATE
-                  ? null
-                  : prev.note;
-            return {
-              ...prev,
-              name: data.card?.namePt || data.card?.name || prev.name,
-              price,
-              image: data.card?.image || prev.image,
-              note,
-            };
-          }
-          return { ...prev, note: 'Preço indisponível agora — toque na carta para atualizar depois.' };
-        });
-      }),
-    []
-  );
+  const showAddedPopup = useCallback((entry: LastAdded): number => {
+    const token = popupTokenRef.current + 1;
+    popupTokenRef.current = token;
+    popAnim.stopAnimation();
+    popAnim.setValue(0);
+    setLastAdded(entry);
+    setPopupKey(token);
+    return token;
+  }, [popAnim]);
+
+  const hideAddedPopup = useCallback(() => {
+    popupTokenRef.current += 1;
+    popAnim.stopAnimation();
+    setLastAdded(null);
+  }, [popAnim]);
 
   const dismissPopup = useCallback(() => {
+    const token = popupTokenRef.current + 1;
+    popupTokenRef.current = token;
     Animated.timing(popAnim, {
       toValue: 0,
       duration: 160,
       easing: Easing.in(Easing.ease),
       useNativeDriver: true,
     }).start(({ finished }) => {
-      if (finished) setLastAdded(null);
+      if (finished && popupTokenRef.current === token) setLastAdded(null);
     });
   }, [popAnim]);
+
+  const pruneHandledCards = useCallback((now: number) => {
+    for (const [id, entry] of handledCardsRef.current) {
+      if (entry.pending) continue;
+      if (now - entry.lastSeenAt > HANDLED_CARD_LEAVE_MS) handledCardsRef.current.delete(id);
+    }
+  }, []);
+
+  const registerHandledCard = useCallback(
+    (
+      canonicalKey: string | null,
+      aliases: HandledAlias[],
+      options?: { existingId?: string; pending?: boolean }
+    ): HandledCard => {
+      const now = scanNow();
+      const id = options?.existingId ?? `handled-${handledSeqRef.current + 1}`;
+      if (!options?.existingId) handledSeqRef.current += 1;
+      let entry = handledCardsRef.current.get(id);
+      if (!entry) {
+        entry = {
+          id,
+          canonicalKey,
+          nameKeys: new Set(),
+          baseNumbers: new Set(),
+          editions: new Set(),
+          lastSeenAt: now,
+          pending: Boolean(options?.pending),
+        };
+        handledCardsRef.current.set(id, entry);
+      }
+      if (canonicalKey) entry.canonicalKey = canonicalKey;
+      entry.pending = Boolean(options?.pending);
+      entry.lastSeenAt = now;
+      for (const alias of aliases) addHandledAlias(entry, alias);
+      return entry;
+    },
+    [scanNow]
+  );
+
+  const refreshHandledFromParsed = useCallback(
+    (parsed: ReturnType<typeof parseCardLines>, now: number) => {
+      pruneHandledCards(now);
+      const nameKeys = new Set<string>();
+      for (const raw of [parsed.name, ...(parsed.nameCandidates || [])]) {
+        const key = normalizeKey(raw || '');
+        if (key) nameKeys.add(key);
+      }
+      const parsedNumber = parsed.number ? parseCardNumber(parsed.number) : null;
+      const numberKey = parsedNumber?.canonical ?? null;
+      if (nameKeys.size === 0 && !numberKey) return;
+      for (const entry of handledCardsRef.current.values()) {
+        let seen = false;
+        for (const nameKey of nameKeys) {
+          if (handledMatchesIdentity(entry, { nameKey, numberKey, edition: parsed.edition }, now)) {
+            seen = true;
+            break;
+          }
+        }
+        if (!seen && numberKey) {
+          seen = handledMatchesIdentity(entry, { numberKey, edition: parsed.edition }, now);
+        }
+        if (seen) entry.lastSeenAt = now;
+      }
+    },
+    [pruneHandledCards, scanNow]
+  );
+
+  const findHandledMatch = useCallback(
+    (
+      identity: { nameKey?: string | null; numberKey?: string | null; edition?: string | null },
+      canonicalKey?: string | null
+    ): HandledCard | null => {
+      const now = scanNow();
+      pruneHandledCards(now);
+      for (const entry of handledCardsRef.current.values()) {
+        if (canonicalKey && entry.canonicalKey === canonicalKey) {
+          entry.lastSeenAt = now;
+          return entry;
+        }
+        if (handledMatchesIdentity(entry, identity, now)) {
+          entry.lastSeenAt = now;
+          return entry;
+        }
+      }
+      return null;
+    },
+    [pruneHandledCards, scanNow]
+  );
+
+  const clearHandledCards = useCallback(() => {
+    handledCardsRef.current.clear();
+  }, []);
 
   const handleCancelAdded = useCallback(async () => {
     if (!lastAdded || cancelingRef.current) return;
@@ -238,6 +453,8 @@ export default function ScanScreen() {
   useFocusEffect(
     useCallback(() => {
       tracker.reset();
+      clearHandledCards();
+      resetScanClock();
       setCameraReady(false);
       setCameraError(null);
       setCameraStatus('');
@@ -262,9 +479,10 @@ export default function ScanScreen() {
       return () => {
         active = false;
         tracker.reset();
+        clearHandledCards();
         setCameraReady(false);
       };
-    }, [tracker])
+    }, [clearHandledCards, resetScanClock, tracker])
   );
 
   const handleCameraReady = useCallback(() => {
@@ -282,12 +500,14 @@ export default function ScanScreen() {
 
   const handleRetryCamera = useCallback(() => {
     tracker.reset();
+    clearHandledCards();
+    resetScanClock();
     setCameraReady(false);
     setCameraError(null);
     setCameraStatus('');
     setSlowOpening(false);
     setScannerKey((value) => value + 1);
-  }, [tracker]);
+  }, [clearHandledCards, resetScanClock, tracker]);
 
   const handleVideoProgress = useCallback(
     (event: { nativeEvent: { positionMs: number; durationMs: number } }) => {
@@ -314,6 +534,8 @@ export default function ScanScreen() {
 
   const handleRestartVideo = useCallback(() => {
     tracker.reset();
+    clearHandledCards();
+    resetScanClock();
     setVideoEnded(false);
     setMessage(null);
     scanHintRef.current = null;
@@ -325,7 +547,7 @@ export default function ScanScreen() {
       scanner.restartVideo().catch(() => {});
     }
     Haptics.selectionAsync().catch(() => {});
-  }, [tracker]);
+  }, [clearHandledCards, resetScanClock, tracker]);
 
   const storeCard = useCallback(async (name: string, number: string, data: PriceData) => {
     const card = data.card;
@@ -354,16 +576,17 @@ export default function ScanScreen() {
         : null;
 
     setMessage(null);
-    setLastAdded({
+    showAddedPopup({
       cardId,
       name: storedName,
       number: storedNumber,
       price: data.minPrice ?? null,
+      pricePending: false,
       image: card?.image || null,
       note,
     });
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-  }, []);
+  }, [showAddedPopup]);
 
   /**
    * Adds a card immediately (already validated by TCGdex) and queues the MYP price
@@ -378,7 +601,7 @@ export default function ScanScreen() {
       editionCode: string;
       setName: string;
       image: string | null;
-      /** TCGdex/TCGplayer market price in USD — shown as an R$ estimate until MYP responds. */
+      /** TCGdex/TCGplayer market price in USD — fallback estimate when MYP has no cached price. */
       usdPrice?: number | null;
     }) => {
       const cardId =
@@ -391,37 +614,78 @@ export default function ScanScreen() {
           image: params.image || undefined,
         }));
       setMessage(null);
-      setLastAdded({
+
+      const edition = params.editionCode || undefined;
+      // 1) Price already cached from MYP Cards for an equal card? Show it immediately.
+      //    Try the catalog name first, then the stored/localized name (cache keys are by
+      //    the exact name used in the original MYP search).
+      let cachedMyp: PriceData | null = null;
+      let cacheHitName: string | null = null;
+      for (const cacheName of [params.lookupName, params.storedName]) {
+        if (!cacheName) continue;
+        cachedMyp = await getCachedMypPrice(cacheName, params.storedNumber, edition).catch(() => null);
+        if (cachedMyp) {
+          cacheHitName = cacheName;
+          break;
+        }
+      }
+
+      const usd = params.usdPrice;
+      const hasUsdEstimate = usd != null && usd > 0;
+      let price: number | null = null;
+      let note: string | null = null;
+      let pricePending = false;
+
+      if (cachedMyp) {
+        price = cachedMyp.minPrice ?? null;
+        note = price == null ? 'Sem estoque no MYP Cards agora.' : null;
+      } else if (hasUsdEstimate && usd != null) {
+        // 2) No cached MYP price: TCGdex USD price × cached daily USD->BRL rate.
+        const cachedRate = await getCachedUsdBrlRate().catch(() => null);
+        if (cachedRate) {
+          price = usdToBrl(usd, cachedRate.rate);
+          note = NOTE_USD_ESTIMATE;
+        } else {
+          pricePending = true;
+          note = NOTE_ESTIMATING;
+        }
+      } else {
+        note = NOTE_NO_USD_ESTIMATE;
+      }
+
+      const popupToken = showAddedPopup({
         cardId,
         name: params.storedName,
         number: params.storedNumber,
-        price: null,
+        price,
+        pricePending,
         image: params.image,
-        note: NOTE_SEARCHING_MYP,
+        note,
       });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      // Keep the collection price updated in the background (cached entries return
+      // instantly; cache misses use the rate-limited MYP queue) without touching the popup.
       void enqueuePriceUpdate(cardId, {
-        name: params.lookupName,
+        name: cacheHitName ?? params.lookupName,
         number: params.storedNumber,
-        edition: params.editionCode || undefined,
+        edition,
       });
-      // Immediate USD-based estimate (TCGdex market price × daily USD->BRL rate) so the
-      // popup shows a price right away instead of waiting on the MYP rate-limit queue.
-      const usd = params.usdPrice;
-      if (usd != null && usd > 0) {
+      // Cold start: the daily USD->BRL rate had not been fetched yet. Fill in the estimate
+      // once it arrives (still without restarting the popup animation/timer).
+      if (pricePending && usd != null && usd > 0) {
         void (async () => {
-          const rate = await getUsdBrlRate();
-          if (!rate) return;
-          const estimate = usdToBrl(usd, rate.rate);
-          setLastAdded((prev) =>
-            prev && prev.cardId === cardId && prev.price == null
-              ? { ...prev, price: estimate, note: NOTE_USD_ESTIMATE }
-              : prev
-          );
+          const rate = await getUsdBrlRate().catch(() => null);
+          const estimate = rate ? usdToBrl(usd, rate.rate) : null;
+          setLastAdded((prev) => {
+            if (!prev || popupTokenRef.current !== popupToken) return prev;
+            return estimate != null
+              ? { ...prev, price: estimate, pricePending: false, note: NOTE_USD_ESTIMATE }
+              : { ...prev, pricePending: false, note: NOTE_NO_USD_ESTIMATE };
+          });
         })();
       }
     },
-    []
+    [showAddedPopup]
   );
 
   /**
@@ -429,31 +693,61 @@ export default function ScanScreen() {
    * couldn't validate or disagreed with). Never blocks the camera/scanner UI.
    */
   const confirmWithMyp = useCallback(
-    async (candidate: ScanCandidate, params: { edition?: string | null; preferCodeLookup: boolean }) => {
+    async (
+      candidate: ScanCandidate,
+      params: { edition?: string | null; preferCodeLookup: boolean },
+      handledId?: string
+    ) => {
       try {
         const result = await fetchPrice(candidate.name, candidate.number, params.edition ?? undefined, {
           skipTcgdexCheck: true,
           preferCodeLookup: params.preferCodeLookup,
         });
         if (result.status === 'error') {
+          if (handledId) handledCardsRef.current.delete(handledId);
           setMessage(result.message);
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
           return;
         }
         await storeCard(candidate.name, candidate.number, result.data);
+        const dataCard = result.data.card;
+        const storedName = dataCard?.namePt || dataCard?.name || candidate.name;
+        const storedNumber = dataCard?.number || parseCardNumber(candidate.number)?.display || candidate.number.trim();
+        const canonicalKey = dataCard?.code
+          ? `myp:${dataCard.code}`
+          : `myp:${normalizeKey(storedName)}|${parseCardNumber(storedNumber)?.canonical ?? storedNumber}`;
+        registerHandledCard(
+          canonicalKey,
+          [
+            { name: candidate.name, number: candidate.number, edition: candidate.edition },
+            { name: dataCard?.name, number: storedNumber, edition: dataCard?.edition },
+            { name: storedName, number: storedNumber, edition: dataCard?.edition },
+          ],
+          { existingId: handledId, pending: false }
+        );
       } catch (err) {
+        if (handledId) handledCardsRef.current.delete(handledId);
         setMessage(err instanceof Error ? err.message : 'Erro ao adicionar a carta');
       }
     },
-    [storeCard]
+    [registerHandledCard, storeCard]
   );
 
   const processCandidate = useCallback(
     async (candidate: ScanCandidate) => {
       if (busyRef.current !== 'idle') return;
+      if (
+        findHandledMatch({
+          nameKey: candidate.nameKey,
+          numberKey: candidate.numberKey,
+          edition: candidate.edition ?? null,
+        })
+      ) {
+        return;
+      }
       busyRef.current = 'pricing';
+      pauseScanClock();
       setBusy('pricing');
-      setLastAdded(null);
       setMessage(null);
       scanHintRef.current = null;
       setScanHint(null);
@@ -477,6 +771,8 @@ export default function ScanScreen() {
         // 2) Confirmed in TCGdex with a confident match: save the card now and fetch the
         //    MYP price in background — the fast path for the vast majority of scans.
         if (check.status === 'found' && check.confidence >= CONFIDENCE_FAST_PATH) {
+          const canonicalKey = check.card.id ? `tcgdex:${check.card.id}` : null;
+          if (canonicalKey && findHandledMatch({}, canonicalKey)) return;
           const parsedNumber = parseCardNumber(candidate.number);
           const storedName = check.card.name || candidate.name;
           const storedNumber =
@@ -491,6 +787,11 @@ export default function ScanScreen() {
             image: tcgdexPreviewImage(check.card),
             usdPrice: check.card.usdPrice,
           });
+          registerHandledCard(canonicalKey, [
+            { name: candidate.name, number: candidate.number, edition: candidate.edition },
+            { name: check.card.name, number: storedNumber, edition: editionCode || check.card.setMypCode },
+            { name: storedName, number: storedNumber, edition: editionCode || check.card.setMypCode },
+          ]);
           return;
         }
 
@@ -501,30 +802,68 @@ export default function ScanScreen() {
           const editionCode = nameMismatch
             ? normalizeEditionCode(candidate.edition) || ''
             : check.card.setMypCode || normalizeEditionCode(candidate.edition) || '';
+          const parsedNumber = parseCardNumber(candidate.number);
+          const catalogNumber =
+            check.correctedNumber || parsedNumber?.display || candidate.number.trim();
           setMessage('Confirmando carta no MYP Cards...');
+          const pending = registerHandledCard(
+            check.card.id ? `tcgdex:${check.card.id}` : null,
+            [
+              { name: candidate.name, number: candidate.number, edition: candidate.edition },
+              // Also lock the TCGdex identity so a clean visual match of the same physical
+              // card cannot start a second MYP confirmation while this one is in flight.
+              {
+                name: check.card.name,
+                number: catalogNumber,
+                edition: check.card.setMypCode || editionCode || candidate.edition,
+              },
+            ],
+            { pending: true }
+          );
           backgroundConfirm = () =>
-            confirmWithMyp(candidate, {
-              edition: editionCode || candidate.edition,
-              preferCodeLookup: !nameMismatch,
-            });
+            confirmWithMyp(
+              candidate,
+              {
+                edition: editionCode || candidate.edition,
+                preferCodeLookup: !nameMismatch,
+              },
+              pending.id
+            );
         } else {
           // 4) TCGdex could not confirm it (unmapped edition / new release / offline): MYP
           //    Cards remains the final authority for the card + price (already checked
           //    TCGdex once, so skip the duplicate catalog lookup).
           setMessage('Confirmando carta no MYP Cards...');
+          const pending = registerHandledCard(
+            null,
+            [{ name: candidate.name, number: candidate.number, edition: candidate.edition }],
+            { pending: true }
+          );
           backgroundConfirm = () =>
-            confirmWithMyp(candidate, { edition: candidate.edition, preferCodeLookup: false });
+            confirmWithMyp(
+              candidate,
+              { edition: candidate.edition, preferCodeLookup: false },
+              pending.id
+            );
         }
       } catch (err) {
         setMessage(err instanceof Error ? err.message : 'Erro ao adicionar a carta');
       } finally {
         busyRef.current = 'idle';
+        resumeScanClock();
         setBusy('idle');
       }
 
       if (backgroundConfirm) void backgroundConfirm();
     },
-    [addValidatedCard, confirmWithMyp]
+    [
+      addValidatedCard,
+      confirmWithMyp,
+      findHandledMatch,
+      pauseScanClock,
+      registerHandledCard,
+      resumeScanClock,
+    ]
   );
 
   const handleScanResult = useCallback(
@@ -534,7 +873,9 @@ export default function ScanScreen() {
       if (!frame || !Array.isArray(frame.lines)) return;
 
       const parsed = parseCardLines(frame.lines);
-      const candidate = tracker.ingest(parsed, Date.now());
+      const now = scanNow();
+      refreshHandledFromParsed(parsed, now);
+      const candidate = tracker.ingest(parsed, now);
 
       // Live feedback so the user knows what is being read and what is still missing.
       const hint = candidate
@@ -555,7 +896,7 @@ export default function ScanScreen() {
         void processCandidate(candidate);
       }
     },
-    [processCandidate, tracker]
+    [processCandidate, refreshHandledFromParsed, scanNow, tracker]
   );
 
   /** Handles native visual matcher matches: resolve the label in TCGdex and feed the
@@ -573,10 +914,10 @@ export default function ScanScreen() {
       const margin = sorted[1] ? top.score - sorted[1].score : top.score;
 
       // Log the top match at a low rate (device logcat diagnostics).
-      const now = Date.now();
+      const wallNow = Date.now();
       const last = visualLogRef.current;
-      if (!last || last.label !== top.label || now - last.at > 800) {
-        visualLogRef.current = { label: top.label, at: now };
+      if (!last || last.label !== top.label || wallNow - last.at > 800) {
+        visualLogRef.current = { label: top.label, at: wallNow };
         console.log(
           `[VISUAL] frame ${frame} detect=${detectionScore.toFixed(2)} top=${top.label} ${top.score.toFixed(2)}`
         );
@@ -599,9 +940,25 @@ export default function ScanScreen() {
       if (!candidate) return;
       if (!autoScanRef.current || busyRef.current !== 'idle') return;
 
+      // Refresh/check the physical-card lock with the visual identity too, so a card the
+      // OCR can only partially read (holo/inclined) is still recognized as the same unit
+      // already added and never produces a second popup.
+      const now = scanNow();
+      const visualNameKey = normalizeKey(candidate.canonicalName);
+      const visualNumber = parseCardNumber(candidate.number);
+      const visualIdentity = {
+        nameKey: visualNameKey || null,
+        numberKey: visualNumber?.canonical ?? null,
+        edition: candidate.mypEditionCode,
+      };
+      for (const entry of handledCardsRef.current.values()) {
+        if (handledMatchesIdentity(entry, visualIdentity, now)) entry.lastSeenAt = now;
+      }
+      if (findHandledMatch(visualIdentity)) return;
+
       const scanCandidate = tracker.ingest(
         visualRecognition(candidate, matchedScore, margin),
-        Date.now()
+        now
       );
       if (!scanCandidate) return;
 
@@ -609,7 +966,7 @@ export default function ScanScreen() {
       setScanHint(null);
       void processCandidate(scanCandidate);
     },
-    [processCandidate, tracker]
+    [findHandledMatch, processCandidate, scanNow, tracker]
   );
 
   const handleCapture = useCallback(async () => {
@@ -662,15 +1019,17 @@ export default function ScanScreen() {
       autoScanRef.current = value;
       setAutoScan(value);
       tracker.reset();
+      clearHandledCards();
+      resetScanClock();
       scanHintRef.current = null;
       setScanHint(null);
       setCameraError(null);
-      setLastAdded(null);
+      hideAddedPopup();
       setMessage(null);
       Haptics.selectionAsync().catch(() => {});
       setSetting('autoScan', value ? '1' : '0').catch(() => {});
     },
-    [tracker]
+    [clearHandledCards, hideAddedPopup, resetScanClock, tracker]
   );
 
   const scannerActive = isFocused && autoScanLoaded && autoScan && busy === 'idle';
@@ -756,7 +1115,8 @@ export default function ScanScreen() {
         <View style={styles.unavailable}>
           <Text style={styles.unavailableTitle}>Leitor nativo indisponível</Text>
           <Text style={styles.unavailableText}>
-            O modo vídeo precisa do módulo nativo de OCR. Instale o APK de preview/dev build para usar o modo vídeo.
+            O modo vídeo precisa do módulo nativo de OCR. Instale o APK de preview/dev build para usar o modo vídeo do
+            {PREMIUM_FEATURE_NAME}.
           </Text>
         </View>
       ) : !videoMode && !permission?.granted ? (
@@ -765,10 +1125,14 @@ export default function ScanScreen() {
             <ActivityIndicator color="#fff" />
           ) : (
             <>
+              <View style={styles.premiumHero}>
+                <MaterialIcons name="auto-awesome" size={15} color="#F6C453" />
+                <Text style={styles.premiumHeroText}>{PREMIUM_FEATURE_NAME.toUpperCase()}</Text>
+              </View>
               <Text style={styles.permissionTitle}>Acesso à câmera</Text>
               <Text style={styles.permissionText}>
-                Precisamos da câmera para ler o nome e o número da carta automaticamente. Você também pode adicionar
-                cartas manualmente pelo menu ☰.
+                O {PREMIUM_FEATURE_NAME} é a regalia do seu inventário: usamos a câmera só para ler o nome e o número
+                da carta e adicioná-la em segundos. Você também pode adicionar cartas manualmente pelo menu ☰.
               </Text>
               <TouchableOpacity style={styles.permissionButton} onPress={requestPermission}>
                 <Text style={styles.primaryButtonText}>Permitir câmera</Text>
@@ -778,10 +1142,14 @@ export default function ScanScreen() {
         </View>
       ) : !videoMode && !cameraUsable ? (
         <View style={styles.unavailable}>
+          <View style={styles.premiumHero}>
+            <MaterialIcons name="auto-awesome" size={15} color="#F6C453" />
+            <Text style={styles.premiumHeroText}>{PREMIUM_FEATURE_NAME.toUpperCase()}</Text>
+          </View>
           <Text style={styles.unavailableTitle}>Leitor nativo indisponível</Text>
           <Text style={styles.unavailableText}>
-            O Expo Go não inclui o módulo de OCR. Instale o APK de preview para escanear com a câmera — ou abra o
-            menu ☰ para adicionar manualmente.
+            O Expo Go não inclui o módulo de OCR. Instale o APK de preview para usar o {PREMIUM_FEATURE_NAME} — ou
+            abra o menu ☰ para adicionar cartas manualmente ao inventário.
           </Text>
         </View>
       ) : (
@@ -822,29 +1190,38 @@ export default function ScanScreen() {
           <Text style={styles.menuButtonIcon}>☰</Text>
         </TouchableOpacity>
 
-        {videoMode ? (
-          <TouchableOpacity
-            style={[styles.torchButton, styles.videoButton]}
-            onPress={() => router.push('/debug-video')}
-            accessibilityRole="button"
-            accessibilityLabel="Trocar vídeo de teste"
-          >
-            <Text style={styles.torchText}>VÍDEO · trocar</Text>
-          </TouchableOpacity>
-        ) : (
-          cameraUsable && (
+        <View style={styles.premiumPillWrap} pointerEvents="none">
+          <View style={styles.premiumPill}>
+            <MaterialIcons name="auto-awesome" size={11} color="#F6C453" />
+            <Text style={styles.premiumPillText}>{PREMIUM_FEATURE_NAME.toUpperCase()}</Text>
+          </View>
+        </View>
+
+        <View style={styles.topRight}>
+          {videoMode ? (
             <TouchableOpacity
-              style={[styles.torchButton, torch && styles.torchButtonOn]}
-              onPress={() => setTorch((value) => !value)}
+              style={[styles.torchButton, styles.videoButton]}
+              onPress={() => router.push('/debug-video')}
               accessibilityRole="button"
-              accessibilityLabel="Alternar lanterna"
+              accessibilityLabel="Trocar vídeo de teste"
             >
-              <Text style={[styles.torchText, torch && styles.torchTextOn]}>
-                {torch ? 'Lanterna ON' : 'Lanterna'}
-              </Text>
+              <Text style={styles.torchText}>VÍDEO · trocar</Text>
             </TouchableOpacity>
-          )
-        )}
+          ) : (
+            cameraUsable && (
+              <TouchableOpacity
+                style={[styles.torchButton, torch && styles.torchButtonOn]}
+                onPress={() => setTorch((value) => !value)}
+                accessibilityRole="button"
+                accessibilityLabel="Alternar lanterna"
+              >
+                <Text style={[styles.torchText, torch && styles.torchTextOn]}>
+                  {torch ? 'Lanterna ON' : 'Lanterna'}
+                </Text>
+              </TouchableOpacity>
+            )
+          )}
+        </View>
       </View>
 
       {scannerUsable && (
@@ -968,13 +1345,13 @@ export default function ScanScreen() {
                 </View>
               )}
               <View style={styles.popupInfo}>
-                <Text style={[styles.popupBadge, { color: colors.success }]}>✓ CARTA ADICIONADA</Text>
+                <Text style={[styles.popupBadge, { color: colors.success }]}>✓ ADICIONADA AO INVENTÁRIO</Text>
                 <Text style={[styles.popupName, { color: colors.text }]} numberOfLines={1}>
                   {lastAdded.name}
                 </Text>
                 <Text style={[styles.popupMeta, { color: colors.primary }]}>
                   {lastAdded.number} •{' '}
-                  {lastAdded.price == null && lastAdded.note === NOTE_SEARCHING_MYP
+                  {lastAdded.price == null && lastAdded.pricePending
                     ? 'buscando preço…'
                     : formatBRL(lastAdded.price)}
                 </Text>
@@ -1008,6 +1385,19 @@ const styles = StyleSheet.create({
   cameraWrap: { flex: 1, backgroundColor: '#000', overflow: 'hidden' },
   camera: { flex: 1, backgroundColor: '#000' },
   permission: { flex: 1, padding: 24, alignItems: 'center', justifyContent: 'center', gap: 10 },
+  premiumHero: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(246,196,83,0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(246,196,83,0.45)',
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    marginBottom: 4,
+  },
+  premiumHeroText: { color: '#F6C453', fontSize: 11, fontWeight: '800', letterSpacing: 0.8 },
   permissionTitle: { fontSize: 18, fontWeight: 'bold', color: '#fff' },
   permissionText: { textAlign: 'center', color: '#dee2e6', lineHeight: 21 },
   permissionButton: {
@@ -1030,6 +1420,20 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 14,
   },
+  premiumPillWrap: { flex: 1, alignItems: 'center', paddingHorizontal: 8 },
+  premiumPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(0,0,0,0.62)',
+    borderWidth: 1,
+    borderColor: 'rgba(246,196,83,0.55)',
+    borderRadius: 15,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+  },
+  premiumPillText: { color: '#F6C453', fontSize: 10, fontWeight: '800', letterSpacing: 0.7 },
+  topRight: { minWidth: 20, alignItems: 'flex-end' },
   menuButton: {
     width: 44,
     height: 44,

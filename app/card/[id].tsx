@@ -108,7 +108,7 @@ export default function CardDetailScreen() {
   const handleDelete = () => {
     Alert.alert(
       'Remover carta',
-      'Tem certeza que deseja remover esta carta da coleção?',
+      'Tem certeza que deseja remover esta carta do seu inventário?',
       [
         { text: 'Cancelar', style: 'cancel' },
         {
@@ -264,7 +264,7 @@ export default function CardDetailScreen() {
       </View>
 
       <TouchableOpacity style={[styles.deleteButton, { backgroundColor: colors.destructive }]} onPress={handleDelete}>
-        <Text style={styles.deleteText}>Remover da Coleção</Text>
+        <Text style={styles.deleteText}>Remover do inventário</Text>
       </TouchableOpacity>
     </ScrollView>
     <Modal visible={collectionModal} transparent animationType="fade" onRequestClose={() => setCollectionModal(false)}>

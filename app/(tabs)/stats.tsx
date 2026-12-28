@@ -42,12 +42,12 @@ export default function StatsScreen() {
     >
       <Text style={[styles.title, { color: colors.text }]}>Estatísticas</Text>
       <Text style={[styles.subtitle, { color: colors.muted }]}>
-        Valor da coleção · variação de 30 dias · rankings
+        Valor do inventário · variação de 30 dias · rankings
       </Text>
 
       <View style={[styles.cardBlock, { backgroundColor: colors.surface, borderColor: colors.border }]}>
         <View style={styles.blockHeader}>
-          <Text style={[styles.blockTitle, { color: colors.text }]}>Valor da coleção (90 dias)</Text>
+          <Text style={[styles.blockTitle, { color: colors.text }]}>Valor do inventário (90 dias)</Text>
           <Text style={[styles.blockValue, { color: colors.primary }]}>{formatBRL(totalValue)}</Text>
         </View>
         {series.length > 0 ? (

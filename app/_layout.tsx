@@ -20,7 +20,7 @@ function ThemedStack() {
       >
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="menu" options={{ title: 'Menu' }} />
-        <Stack.Screen name="manual" options={{ title: 'Adicionar carta' }} />
+        <Stack.Screen name="manual" options={{ title: 'Adicionar ao inventário' }} />
         <Stack.Screen name="collection" options={{ headerShown: false }} />
         <Stack.Screen name="search" options={{ title: 'Buscar' }} />
         <Stack.Screen name="token" options={{ title: 'Token MYP Cards' }} />

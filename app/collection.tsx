@@ -75,7 +75,7 @@ export default function CollectionScreen() {
       onReload={reload}
       emptyHint={
         filterByCollection
-          ? 'Esta coleção ainda não tem cartas. Escaneie ou mova cartas para cá pelo menu Coleções.'
+          ? 'Esta coleção ainda não tem cartas. Adicione pelo Escaneamento Premium, manualmente ou mova cartas para cá pelo menu Coleções.'
           : undefined
       }
     />

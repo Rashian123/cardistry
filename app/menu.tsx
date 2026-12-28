@@ -5,24 +5,31 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MYP_CARDS_URL } from '@/lib/prices';
 import { getSetting, setSetting } from '@/lib/db';
 import { useTheme, type ThemePreference } from '@/lib/theme';
+import {
+  APP_NAME_SHORT,
+  APP_NAME_SUFFIX,
+  APP_TAGLINE,
+  PREMIUM_FEATURE_DESCRIPTION,
+  PREMIUM_FEATURE_NAME,
+} from '@/lib/brand';
 
 const BASE_ITEMS = [
   {
     route: '/manual' as const,
     title: 'Adicionar manualmente',
-    description: 'Digite o nome e o número da carta e busque o preço no MYP Cards.',
+    description: 'Adicione uma carta ao inventário digitando nome, número e edição.',
     badge: '✎',
   },
   {
     route: '/collection' as const,
     title: 'Minha coleção',
-    description: 'Veja as cartas salvas, quantidades e o valor total.',
+    description: 'Veja as cartas do inventário, quantidades e o valor total.',
     badge: '▦',
   },
   {
     route: '/collections' as const,
     title: 'Coleções',
-    description: 'Crie e organize coleções de cartas.',
+    description: 'Crie pastas para organizar o seu inventário.',
     badge: '📁',
   },
   {
@@ -90,11 +97,31 @@ export default function MenuScreen() {
       style={[styles.container, { backgroundColor: colors.background }]}
       contentContainerStyle={[styles.content, { paddingBottom: Math.max(insets.bottom, 16) + 24 }]}
     >
-      <Text style={[styles.brand, { color: colors.text }]}>Cardistry</Text>
-      <Text style={[styles.subtitle, { color: colors.muted }]}>
-        Escaneie cartas Pokémon e acompanhe os preços em reais.
-      </Text>
+      <Text style={[styles.brand, { color: colors.text }]}>{APP_NAME_SHORT}</Text>
+      <Text style={[styles.brandSub, { color: colors.primary }]}>{APP_NAME_SUFFIX}</Text>
+      <Text style={[styles.subtitle, { color: colors.muted }]}>{APP_TAGLINE}</Text>
 
+      <TouchableOpacity
+        style={[
+          styles.premiumItem,
+          { backgroundColor: colors.premiumSoft, borderColor: colors.premiumBorder },
+        ]}
+        activeOpacity={0.75}
+        onPress={() => router.push('/scan')}
+        accessibilityRole="button"
+        accessibilityLabel={`${PREMIUM_FEATURE_NAME}: ${PREMIUM_FEATURE_DESCRIPTION}`}
+      >
+        <View style={[styles.badge, { backgroundColor: colors.premiumSoft }]}>
+          <Text style={[styles.badgeText, { color: colors.premium }]}>✦</Text>
+        </View>
+        <View style={styles.itemInfo}>
+          <Text style={[styles.itemTitle, { color: colors.text }]}>{PREMIUM_FEATURE_NAME}</Text>
+          <Text style={[styles.itemDescription, { color: colors.muted }]}>{PREMIUM_FEATURE_DESCRIPTION}</Text>
+        </View>
+        <Text style={[styles.chevron, { color: colors.premium }]}>›</Text>
+      </TouchableOpacity>
+
+      <Text style={[styles.sectionLabel, { color: colors.muted }]}>SEU INVENTÁRIO</Text>
       <View style={styles.list}>
         {items.map((item) => (
           <TouchableOpacity
@@ -137,7 +164,18 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   content: { padding: 20 },
   brand: { fontSize: 30, fontWeight: '800' },
-  subtitle: { fontSize: 15, marginTop: 6, marginBottom: 24, lineHeight: 21 },
+  brandSub: { fontSize: 15, fontWeight: '700', marginTop: 1 },
+  subtitle: { fontSize: 14, marginTop: 8, marginBottom: 20, lineHeight: 20 },
+  premiumItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    borderWidth: 1.5,
+    borderRadius: 16,
+    padding: 16,
+    marginBottom: 20,
+  },
+  sectionLabel: { fontSize: 11, fontWeight: '800', letterSpacing: 1, marginBottom: 8 },
   list: { gap: 12 },
   item: {
     flexDirection: 'row',

@@ -167,7 +167,7 @@ export default function SearchScreen() {
               pokemon_mep_098) e toque em Buscar.
             </Text>
           ) : !searching && !searchedName ? (
-            <Text style={styles.empty}>Nenhuma carta na sua coleção com “{query.trim()}”.</Text>
+            <Text style={styles.empty}>Nenhuma carta no seu inventário com “{query.trim()}”.</Text>
           ) : undefined
         }
         ListFooterComponent={

@@ -19,6 +19,9 @@ export const colors = {
     destructive: '#DC2626',
     success: '#1B7A3D',
     gainSoft: '#E8F5EC',
+    premium: '#B45309',
+    premiumSoft: '#FEF3C7',
+    premiumBorder: '#E7B94C',
   },
   dark: {
     background: '#0F172A',
@@ -33,6 +36,9 @@ export const colors = {
     destructive: '#DC2626',
     success: '#4ADE80',
     gainSoft: 'rgba(74,222,128,0.12)',
+    premium: '#F6C453',
+    premiumSoft: 'rgba(246,196,83,0.13)',
+    premiumBorder: 'rgba(246,196,83,0.38)',
   },
 };
 

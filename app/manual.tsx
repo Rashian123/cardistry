@@ -238,10 +238,10 @@ export default function ManualAddScreen() {
         contentContainerStyle={[styles.content, { paddingBottom: Math.max(insets.bottom, 16) + 24 }]}
         keyboardShouldPersistTaps="handled"
       >
-        <Text style={styles.title}>Adicionar carta</Text>
+        <Text style={styles.title}>Adicionar ao inventário</Text>
         <Text style={styles.subtitle}>
-          Use quando a leitura automática não reconhecer a carta ou quando preferir digitar os dados. Para cartas sem
-          total (ex.: 098/∞), informe também a edição impressa na carta (ex.: MEP).
+          Adicione cartas ao seu inventário digitando os dados. Para cartas sem total (ex.: 098/∞), informe também a
+          edição impressa na carta (ex.: MEP). Se preferir, use o Escaneamento Premium na câmera.
         </Text>
 
         <Text style={styles.label}>Nome da carta</Text>
@@ -311,7 +311,7 @@ export default function ManualAddScreen() {
               </View>
             </View>
             <TouchableOpacity style={styles.secondaryButton} onPress={() => router.push('/collection')}>
-              <Text style={styles.secondaryButtonText}>Ver minha coleção</Text>
+              <Text style={styles.secondaryButtonText}>Ver meu inventário</Text>
             </TouchableOpacity>
           </View>
         )}

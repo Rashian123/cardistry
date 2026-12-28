@@ -47,35 +47,58 @@ async function fetchUsdBrlRate(): Promise<number | null> {
   }
 }
 
+/** Cached USD -> BRL rate read without any network request (may be stale). */
+export async function getCachedUsdBrlRate(): Promise<UsdBrlRate | null> {
+  const cached = await getCacheEntry(CACHE_KEY).catch(() => null);
+  if (!cached) return null;
+  const rate = parseStoredRate(cached.value);
+  if (rate == null) return null;
+  const age = entryAgeMs(cached.updatedAt);
+  const fresh = Number.isFinite(age) && age >= 0 && age < TTL_MS;
+  return {
+    rate,
+    updatedAt: Date.now() - (Number.isFinite(age) ? age : TTL_MS),
+    stale: !fresh,
+  };
+}
+
+let inFlightRate: Promise<UsdBrlRate | null> | null = null;
+
 /**
  * Current USD -> BRL rate, refreshed at most once per day (a fresh cache entry short-circuits
  * the network call). Falls back to a stale cached rate when the network fails; returns null
  * only when there is no cached rate at all, so callers can skip the USD estimate.
  */
-export async function getUsdBrlRate(): Promise<UsdBrlRate | null> {
-  const cached = await getCacheEntry(CACHE_KEY).catch(() => null);
-  if (cached) {
-    const rate = parseStoredRate(cached.value);
-    if (rate != null) {
-      const age = entryAgeMs(cached.updatedAt);
-      if (Number.isFinite(age) && age >= 0 && age < TTL_MS) {
-        return { rate, updatedAt: Date.now() - age, stale: false };
+export function getUsdBrlRate(): Promise<UsdBrlRate | null> {
+  if (inFlightRate) return inFlightRate;
+  inFlightRate = (async () => {
+    const cached = await getCacheEntry(CACHE_KEY).catch(() => null);
+    if (cached) {
+      const rate = parseStoredRate(cached.value);
+      if (rate != null) {
+        const age = entryAgeMs(cached.updatedAt);
+        if (Number.isFinite(age) && age >= 0 && age < TTL_MS) {
+          return { rate, updatedAt: Date.now() - age, stale: false };
+        }
+        // Stale: try to refresh (at most once per day), keeping the old rate as fallback.
+        const fresh = await fetchUsdBrlRate();
+        if (fresh != null) {
+          await setCacheEntry(CACHE_KEY, String(fresh)).catch(() => {});
+          return { rate: fresh, updatedAt: Date.now(), stale: false };
+        }
+        return { rate, updatedAt: Date.now() - (Number.isFinite(age) ? age : TTL_MS), stale: true };
       }
-      // Stale: try to refresh (at most once per day), keeping the old rate as fallback.
-      const fresh = await fetchUsdBrlRate();
-      if (fresh != null) {
-        await setCacheEntry(CACHE_KEY, String(fresh)).catch(() => {});
-        return { rate: fresh, updatedAt: Date.now(), stale: false };
-      }
-      return { rate, updatedAt: Date.now() - (Number.isFinite(age) ? age : TTL_MS), stale: true };
     }
-  }
-  const fresh = await fetchUsdBrlRate();
-  if (fresh != null) {
-    await setCacheEntry(CACHE_KEY, String(fresh)).catch(() => {});
-    return { rate: fresh, updatedAt: Date.now(), stale: false };
-  }
-  return null;
+    const fresh = await fetchUsdBrlRate();
+    if (fresh != null) {
+      await setCacheEntry(CACHE_KEY, String(fresh)).catch(() => {});
+      return { rate: fresh, updatedAt: Date.now(), stale: false };
+    }
+    return null;
+  })().finally(() => {
+    inFlightRate = null;
+  });
+  return inFlightRate;
 }
 
 /** USD price converted to BRL with the given rate (rounded to cents). */

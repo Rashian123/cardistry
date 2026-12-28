@@ -1,4 +1,4 @@
-// On-device visual card detection (MonPrice model pipeline → Cardistry).
+// On-device visual card detection (MonPrice model pipeline → Seu Inventário de Cartas Pokémon / Escaneamento Premium).
 //
 // The native `VisualCardMatcher` (modules/card-scanner) runs the MonPrice TFLite models on
 // the same upright frame used by OCR and emits labels in the form `SET_int_NUMBER`

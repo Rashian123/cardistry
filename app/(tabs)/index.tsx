@@ -8,10 +8,16 @@ import { MYP_CARDS_URL } from '@/lib/prices';
 import { computeMovers, topByQuantity, topByValue, type Mover } from '@/lib/stats';
 import { formatBRL, formatPercent } from '@/lib/format';
 import { useTheme } from '@/lib/theme';
+import {
+  APP_NAME_SUFFIX,
+  APP_NAME_SHORT,
+  PREMIUM_FEATURE_DESCRIPTION,
+  PREMIUM_FEATURE_NAME,
+} from '@/lib/brand';
 
 /**
- * Pulse-style home dashboard: header, collection summary, biggest 30-day price
- * movers and highlighted collection rankings — all derived from local data.
+ * Home dashboard do inventário: resumo, destaques de preço, rankings e a regalia
+ * de Escaneamento Premium — tudo derivado dos dados locais.
  */
 export default function HomeScreen() {
   const router = useRouter();
@@ -50,9 +56,16 @@ export default function HomeScreen() {
       {/* Header */}
       <View style={styles.header}>
         <View style={[styles.logo, { backgroundColor: theme === 'light' ? '#111827' : colors.surface }]}>
-          <MaterialIcons name="center-focus-weak" size={22} color={theme === 'light' ? '#fff' : colors.text} />
+          <MaterialIcons name="inventory-2" size={22} color={theme === 'light' ? '#fff' : colors.text} />
         </View>
-        <Text style={[styles.brand, { color: colors.text }]}>Cardistry</Text>
+        <View style={styles.brandWrap}>
+          <Text style={[styles.brand, { color: colors.text }]} numberOfLines={1}>
+            {APP_NAME_SHORT}
+          </Text>
+          <Text style={[styles.brandSub, { color: colors.muted }]} numberOfLines={1}>
+            {APP_NAME_SUFFIX}
+          </Text>
+        </View>
         <View style={styles.headerSpacer} />
         <TouchableOpacity
           style={styles.iconButton}
@@ -67,7 +80,7 @@ export default function HomeScreen() {
       {/* Summary strip */}
       <View style={[styles.summary, { backgroundColor: colors.surface, borderColor: colors.border }]}>
         <View style={styles.summaryItem}>
-          <Text style={[styles.summaryLabel, { color: colors.muted }]}>Valor da coleção</Text>
+          <Text style={[styles.summaryLabel, { color: colors.muted }]}>Valor do inventário</Text>
           <Text style={[styles.summaryValue, { color: colors.primary }]}>{formatBRL(totalValue)}</Text>
         </View>
         <View style={[styles.summaryDivider, { backgroundColor: colors.border }]} />
@@ -82,19 +95,48 @@ export default function HomeScreen() {
         </View>
       </View>
 
+      <TouchableOpacity
+        style={[
+          styles.premiumCard,
+          { backgroundColor: colors.premiumSoft, borderColor: colors.premiumBorder },
+        ]}
+        activeOpacity={0.8}
+        onPress={() => router.push('/scan')}
+        accessibilityRole="button"
+        accessibilityLabel={`${PREMIUM_FEATURE_NAME}: ${PREMIUM_FEATURE_DESCRIPTION}`}
+      >
+        <View style={[styles.premiumIcon, { backgroundColor: colors.premium }]}>
+          <MaterialIcons name="auto-awesome" size={18} color={theme === 'light' ? '#FFFFFF' : '#1E293B'} />
+        </View>
+        <View style={styles.premiumInfo}>
+          <Text style={[styles.premiumTitle, { color: colors.text }]}>{PREMIUM_FEATURE_NAME}</Text>
+          <Text style={[styles.premiumText, { color: colors.muted }]}>{PREMIUM_FEATURE_DESCRIPTION}</Text>
+        </View>
+        <MaterialIcons name="chevron-right" size={22} color={colors.premium} />
+      </TouchableOpacity>
+
       {empty ? (
         <View style={[styles.emptyCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          <MaterialIcons name="camera-alt" size={36} color={colors.primary} />
-          <Text style={[styles.emptyTitle, { color: colors.text }]}>Sua coleção está vazia</Text>
+          <MaterialIcons name="inventory-2" size={36} color={colors.primary} />
+          <Text style={[styles.emptyTitle, { color: colors.text }]}>Seu inventário está pronto</Text>
           <Text style={[styles.emptyHint, { color: colors.muted }]}>
-            Escaneie sua primeira carta para ver preços, altas e quedas aqui.
+            Adicione suas cartas manualmente ou pela busca e acompanhe o valor em reais, as altas e quedas e os
+            destaques da coleção.
           </Text>
-          <TouchableOpacity
-            style={[styles.emptyButton, { backgroundColor: colors.primary }]}
-            onPress={() => router.push('/scan')}
-          >
-            <Text style={styles.emptyButtonText}>Escanear carta</Text>
-          </TouchableOpacity>
+          <View style={styles.emptyActions}>
+            <TouchableOpacity
+              style={[styles.emptyButton, { backgroundColor: colors.primary }]}
+              onPress={() => router.push('/manual')}
+            >
+              <Text style={styles.emptyButtonText}>Adicionar carta</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.emptyButtonSecondary, { borderColor: colors.border }]}
+              onPress={() => router.push('/search')}
+            >
+              <Text style={[styles.emptyButtonSecondaryText, { color: colors.text }]}>Buscar carta</Text>
+            </TouchableOpacity>
+          </View>
         </View>
       ) : (
         <>
@@ -156,8 +198,8 @@ export default function HomeScreen() {
           {/* Highlights */}
           <View style={styles.sectionHeader}>
             <View style={styles.sectionTitles}>
-              <Text style={[styles.sectionTitle, { color: colors.text }]}>Destaques da coleção</Text>
-              <Text style={[styles.sectionSubtitle, { color: colors.muted }]}>Agora, na sua coleção</Text>
+              <Text style={[styles.sectionTitle, { color: colors.text }]}>Destaques do inventário</Text>
+              <Text style={[styles.sectionSubtitle, { color: colors.muted }]}>Agora, no seu inventário</Text>
             </View>
           </View>
 
@@ -235,9 +277,30 @@ const styles = StyleSheet.create({
   content: { paddingHorizontal: 16, gap: 18 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   logo: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  brand: { fontSize: 24, fontWeight: '800', letterSpacing: -0.4 },
+  brandWrap: { flexShrink: 1 },
+  brand: { fontSize: 21, fontWeight: '800', letterSpacing: -0.4 },
+  brandSub: { fontSize: 11, fontWeight: '600', marginTop: -1 },
   headerSpacer: { flex: 1 },
   iconButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  premiumCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+  },
+  premiumIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  premiumInfo: { flex: 1 },
+  premiumTitle: { fontSize: 14, fontWeight: '800' },
+  premiumText: { fontSize: 12, marginTop: 2, lineHeight: 16 },
   summary: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -260,8 +323,18 @@ const styles = StyleSheet.create({
   },
   emptyTitle: { fontSize: 18, fontWeight: '800', marginTop: 4 },
   emptyHint: { fontSize: 14, textAlign: 'center', lineHeight: 20 },
-  emptyButton: { borderRadius: 22, paddingHorizontal: 24, paddingVertical: 12, marginTop: 8 },
-  emptyButtonText: { color: '#fff', fontWeight: '800', fontSize: 15 },
+  emptyActions: { flexDirection: 'row', gap: 10, marginTop: 8 },
+  emptyButton: { borderRadius: 22, paddingHorizontal: 22, paddingVertical: 12 },
+  emptyButtonText: { color: '#fff', fontWeight: '800', fontSize: 14 },
+  emptyButtonSecondary: {
+    borderRadius: 22,
+    borderWidth: 1.5,
+    paddingHorizontal: 22,
+    paddingVertical: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emptyButtonSecondaryText: { fontWeight: '800', fontSize: 14 },
   sectionHeader: { flexDirection: 'row', alignItems: 'center' },
   sectionTitles: { flex: 1 },
   sectionTitle: { fontSize: 20, fontWeight: '800' },

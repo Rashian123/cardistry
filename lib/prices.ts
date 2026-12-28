@@ -146,6 +146,63 @@ function toSearchResult(card: MypCard): SearchResult {
 
 const nameCacheKey = (name: string) => `cards:${normalizeKey(name)}`;
 
+function parseCachedCards(raw: string): MypCard[] | null {
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as MypCard[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseCachedCard(raw: string): MypCard | null {
+  try {
+    const parsed = JSON.parse(raw) as MypCard;
+    return parsed && typeof parsed.card_code === 'string' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function isFreshCacheTimestamp(updatedAt: string, now = Date.now()): boolean {
+  const age = now - new Date(updatedAt).getTime();
+  return Number.isFinite(age) && age >= 0 && age < CACHE_TTL_MS;
+}
+
+function findMatchingMypCard(
+  cards: MypCard[],
+  name: string,
+  normalized: NonNullable<ReturnType<typeof parseCardNumber>>,
+  editionCode: string | null | undefined,
+  hasTotal: boolean
+): MypCard | null {
+  const exactName = normalizeKey(name);
+  const canonicalOf = (c: MypCard): string | null => numberFromCardCode(c.card_code)?.canonical ?? null;
+  let matches = cards.filter((c) => canonicalOf(c) === normalized.canonical);
+  if (matches.length === 0 && hasTotal) {
+    // OCR can misread the set total (e.g. 081/103 -> 081/1030, 034/103 -> 034/1030).
+    // Match on the collector number prefix: with a known edition require the same
+    // edition; without one only accept an unambiguous base-number match.
+    const base = normalized.canonical.split('/')[0];
+    const baseMatches = cards.filter((c) => {
+      const canonical = canonicalOf(c);
+      if (!canonical || canonical.split('/')[0] !== base) return false;
+      if (!editionCode) return true;
+      return normalizeKey(c.edition_code || '') === normalizeKey(editionCode);
+    });
+    if (editionCode || baseMatches.length === 1) {
+      matches = baseMatches;
+    }
+  }
+  return (
+    matches.find(
+      (c) => normalizeKey(c.name_pt || '') === exactName || normalizeKey(c.name_en || '') === exactName
+    ) ||
+    matches[0] ||
+    null
+  );
+}
+
 /**
  * All MYP cards with this exact name (MYP search is exact-match, case-insensitive).
  * Uses the local 4h cache; falls back to stale cache if MYP is unreachable.
@@ -156,22 +213,11 @@ async function getCardsByName(
 ): Promise<{ cards: MypCard[]; stale: boolean }> {
   const key = nameCacheKey(name);
   const cached = await getCacheEntry(key).catch(() => null);
-  const cachedCards = (): MypCard[] | null => {
-    if (!cached) return null;
-    try {
-      const parsed = JSON.parse(cached.value);
-      return Array.isArray(parsed) ? (parsed as MypCard[]) : null;
-    } catch {
-      return null;
-    }
-  };
+  const cachedCards = (): MypCard[] | null => (cached ? parseCachedCards(cached.value) : null);
 
-  if (cached) {
-    const age = Date.now() - new Date(cached.updatedAt).getTime();
-    if (Number.isFinite(age) && age >= 0 && age < CACHE_TTL_MS) {
-      const cards = cachedCards();
-      if (cards) return { cards, stale: false };
-    }
+  if (cached && isFreshCacheTimestamp(cached.updatedAt)) {
+    const cards = cachedCards();
+    if (cards) return { cards, stale: false };
   }
 
   try {
@@ -272,30 +318,7 @@ export async function fetchPrice(
   if (name.trim()) {
     try {
       const { cards, stale } = await getCardsByName(name, priority);
-      const exactName = normalizeKey(name);
-      const canonicalOf = (c: MypCard): string | null => numberFromCardCode(c.card_code)?.canonical ?? null;
-      let matches = cards.filter((c) => canonicalOf(c) === normalized.canonical);
-      if (matches.length === 0 && hasTotal) {
-        // OCR can misread the set total (e.g. 081/103 -> 081/1030, 034/103 -> 034/1030).
-        // Match on the collector number prefix: with a known edition require the same
-        // edition; without one only accept an unambiguous base-number match.
-        const base = normalized.canonical.split('/')[0];
-        const baseMatches = cards.filter((c) => {
-          const canonical = canonicalOf(c);
-          if (!canonical || canonical.split('/')[0] !== base) return false;
-          if (!editionCode) return true;
-          return normalizeKey(c.edition_code || '') === normalizeKey(editionCode);
-        });
-        if (editionCode || baseMatches.length === 1) {
-          matches = baseMatches;
-        }
-      }
-      const card =
-        matches.find(
-          (c) => normalizeKey(c.name_pt || '') === exactName || normalizeKey(c.name_en || '') === exactName
-        ) ||
-        matches[0] ||
-        null;
+      const card = findMatchingMypCard(cards, name, normalized, editionCode, hasTotal);
 
       if (card) return { status: 'ok', data: toPriceData(card, stale) };
 
@@ -342,22 +365,11 @@ async function getCardByCode(
 ): Promise<{ card: MypCard | null; stale: boolean }> {
   const key = codeCacheKey(code);
   const cached = await getCacheEntry(key).catch(() => null);
-  const cachedCard = (): MypCard | null => {
-    if (!cached) return null;
-    try {
-      const parsed = JSON.parse(cached.value) as MypCard;
-      return parsed && typeof parsed.card_code === 'string' ? parsed : null;
-    } catch {
-      return null;
-    }
-  };
+  const cachedCard = (): MypCard | null => (cached ? parseCachedCard(cached.value) : null);
 
-  if (cached) {
-    const age = Date.now() - new Date(cached.updatedAt).getTime();
-    if (Number.isFinite(age) && age >= 0 && age < CACHE_TTL_MS) {
-      const card = cachedCard();
-      if (card) return { card, stale: false };
-    }
+  if (cached && isFreshCacheTimestamp(cached.updatedAt)) {
+    const card = cachedCard();
+    if (card) return { card, stale: false };
   }
 
   try {
@@ -374,6 +386,54 @@ async function getCardByCode(
     if (staleCard) return { card: staleCard, stale: true };
     throw err;
   }
+}
+
+async function readCachedCardsByName(name: string): Promise<MypCard[]> {
+  const cached = await getCacheEntry(nameCacheKey(name)).catch(() => null);
+  if (!cached || !isFreshCacheTimestamp(cached.updatedAt)) return [];
+  return parseCachedCards(cached.value) ?? [];
+}
+
+async function readCachedCardByCode(code: string): Promise<MypCard | null> {
+  const cached = await getCacheEntry(codeCacheKey(code)).catch(() => null);
+  if (!cached || !isFreshCacheTimestamp(cached.updatedAt)) return null;
+  return parseCachedCard(cached.value);
+}
+
+/**
+ * Fresh MYP Cards price already stored in the local cache for this card, read without
+ * any network request. The scan popup uses it to show the authoritative MYP price
+ * instantly; when it returns null, the popup falls back to the TCGdex USD->BRL estimate.
+ */
+export async function getCachedMypPrice(
+  name: string,
+  number: string,
+  edition?: string | null
+): Promise<PriceData | null> {
+  const normalized = parseCardNumber(number);
+  if (!normalized) return null;
+  const editionCode = normalizeEditionCode(edition);
+  const hasTotal = normalized.display.includes('/') && !normalized.display.endsWith('/∞');
+  const cleanName = name.trim();
+
+  // Same lookup order as fetchPrice: exact card_code first when the set is known.
+  if (editionCode) {
+    const code = cardCodeCandidates(editionCode, number)[0];
+    if (code) {
+      const card = await readCachedCardByCode(code);
+      if (card) return toPriceData(card, false);
+    }
+  }
+
+  if (cleanName) {
+    const cards = await readCachedCardsByName(cleanName);
+    if (cards.length > 0) {
+      const card = findMatchingMypCard(cards, cleanName, normalized, editionCode, hasTotal);
+      if (card) return toPriceData(card, false);
+    }
+  }
+
+  return null;
 }
 
 /** True when a collector number has no set total ("098", "098/∞", "SWSH020"). */

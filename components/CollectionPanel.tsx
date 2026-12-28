@@ -6,6 +6,7 @@ import { setCardFavorite, type Card } from '@/lib/db';
 import { MYP_CARDS_URL } from '@/lib/prices';
 import { useTheme } from '@/lib/theme';
 import { formatBRL } from '@/lib/format';
+import { APP_NAME, PREMIUM_FEATURE_NAME } from '@/lib/brand';
 
 type Props = {
   title: string;
@@ -53,7 +54,7 @@ export default function CollectionPanel({
       .map((c) => `• ${c.name} ${c.number}: ${formatBRL(c.price)}${(c.quantity || 1) > 1 ? ` (${c.quantity}x)` : ''}`)
       .join('\n');
     const message =
-      `Cardistry — ${title}\n${cards.length} carta(s) · ${formatBRL(totalValue)}\n${top}` +
+      `${APP_NAME} — ${title}\n${cards.length} carta(s) · ${formatBRL(totalValue)}\n${top}` +
       `\n\nPreços por MYP Cards (${MYP_CARDS_URL})`;
     try {
       await Share.share({ title, message });
@@ -141,13 +142,23 @@ export default function CollectionPanel({
             </View>
             <Text style={[styles.emptyTitle, { color: colors.text }]}>A coleção está vazia</Text>
             <Text style={[styles.emptyHint, { color: colors.muted }]}>
-              {emptyHint ?? 'Escaneie uma carta com a câmera para começar.'}
+              {emptyHint ?? 'Adicione uma carta manualmente ou use o Escaneamento Premium para começar seu inventário.'}
             </Text>
             <TouchableOpacity
-              style={[styles.emptyButton, { borderColor: colors.border }]}
+              style={[styles.emptyButton, { backgroundColor: colors.primary }]}
+              onPress={() => router.push('/manual')}
+            >
+              <Text style={[styles.emptyButtonText, { color: '#FFFFFF' }]}>Adicionar carta</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[
+                styles.emptyPremiumButton,
+                { backgroundColor: colors.premiumSoft, borderColor: colors.premiumBorder },
+              ]}
               onPress={() => router.push('/scan')}
             >
-              <Text style={[styles.emptyButtonText, { color: colors.text }]}>Adicionar primeiro cartão</Text>
+              <MaterialIcons name="auto-awesome" size={15} color={colors.premium} />
+              <Text style={[styles.emptyPremiumText, { color: colors.premium }]}>{PREMIUM_FEATURE_NAME}</Text>
             </TouchableOpacity>
           </View>
         ) : (
@@ -264,13 +275,22 @@ const styles = StyleSheet.create({
   emptyTitle: { fontSize: 20, fontWeight: '800', marginTop: 8 },
   emptyHint: { fontSize: 14, textAlign: 'center', lineHeight: 20 },
   emptyButton: {
-    borderWidth: 1.5,
     borderRadius: 24,
     paddingHorizontal: 22,
     paddingVertical: 12,
     marginTop: 8,
   },
   emptyButtonText: { fontSize: 15, fontWeight: '700' },
+  emptyPremiumButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderRadius: 24,
+    paddingHorizontal: 20,
+    paddingVertical: 11,
+  },
+  emptyPremiumText: { fontSize: 14, fontWeight: '800' },
   list: { marginTop: 16 },
   row: {
     flexDirection: 'row',
