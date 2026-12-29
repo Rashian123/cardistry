@@ -1,6 +1,6 @@
 {
   "rootUuid": "83CBB9F71A601CBA00E9B192",
-  "target": "Cardistry",
+  "target": "SeuInventariodeCartasPokemon",
   "targetUuid": "13B07F861A680F5B00A75B9A",
   "injectedUuids": [
     "074F3370C5D61C114F081477",
@@ -100,7 +100,7 @@
     "ios"
   ],
   "scheme": {
-    "file": "Cardistry.xcscheme",
+    "file": "SeuInventariodeCartasPokemon.xcscheme",
     "created": false
   }
 }

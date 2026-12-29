@@ -40,6 +40,7 @@ import {
   type VisualCardCandidate,
 } from '@/lib/visual';
 import { PREMIUM_FEATURE_NAME } from '@/lib/brand';
+import { isAdsAvailable, showRewardedAd } from '@/lib/ads';
 
 // A TCGdex match is trusted immediately (fast path) when its confidence score — hp/stage/
 // evolveFrom cross-checked against the OCR reading, all for free — is at least this. Lower
@@ -56,6 +57,7 @@ const NOTE_NO_USD_ESTIMATE = 'Sem estimativa em USD — preço MYP Cards na cole
 
 const SCANNER_AVAILABLE = isCardScannerAvailable();
 const ScannerView = getCardScannerView();
+const ADS_AVAILABLE = isAdsAvailable();
 
 function formatBRL(value?: number | null): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—';
@@ -242,6 +244,10 @@ export default function ScanScreen() {
   // instead of the camera and runs the same OCR/scan pipeline on its frames.
   const [videoUri, setVideoUri] = useState<string | null>(null);
   const [videoSettingLoaded, setVideoSettingLoaded] = useState(false);
+  // Rewarded ad gate: the camera scanner is unlocked as a reward per visit.
+  const [scanUnlocked, setScanUnlocked] = useState(false);
+  const [adLoading, setAdLoading] = useState(false);
+  const [adMessage, setAdMessage] = useState<string | null>(null);
   const [videoEnded, setVideoEnded] = useState(false);
   const [videoSeconds, setVideoSeconds] = useState<{ position: number; duration: number } | null>(null);
   const videoSecondRef = useRef(-1);
@@ -462,6 +468,9 @@ export default function ScanScreen() {
       setVideoEnded(false);
       setVideoSeconds(null);
       videoSecondRef.current = -1;
+      setScanUnlocked(false);
+      setAdLoading(false);
+      setAdMessage(null);
       let active = true;
       Promise.all([getSetting('debugVideoUri'), getSetting('debugVideoActive')])
         .then(([uriValue, activeValue]) => {
@@ -484,6 +493,27 @@ export default function ScanScreen() {
       };
     }, [clearHandledCards, resetScanClock, tracker])
   );
+
+  const handleWatchRewardedAd = useCallback(async () => {
+    if (adLoading) return;
+    setAdLoading(true);
+    setAdMessage(null);
+    try {
+      const result = await showRewardedAd('scanner');
+      if (result === 'rewarded' || result === 'unavailable') {
+        setScanUnlocked(true);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      } else if (result === 'dismissed') {
+        setAdMessage('Assista ao anúncio até o fim para liberar o Escaneamento Premium.');
+      } else {
+        setAdMessage('Não foi possível carregar o anúncio agora. Verifique a conexão e tente novamente.');
+      }
+    } catch {
+      setAdMessage('Não foi possível carregar o anúncio agora. Tente novamente.');
+    } finally {
+      setAdLoading(false);
+    }
+  }, [adLoading]);
 
   const handleCameraReady = useCallback(() => {
     setCameraError(null);
@@ -1111,6 +1141,40 @@ export default function ScanScreen() {
         <View style={styles.permission}>
           <ActivityIndicator color="#fff" />
         </View>
+      ) : !videoMode && ADS_AVAILABLE && !scanUnlocked ? (
+        <View style={styles.permission}>
+          <View style={styles.premiumHero}>
+            <MaterialIcons name="ondemand-video" size={15} color="#F6C453" />
+            <Text style={styles.premiumHeroText}>{PREMIUM_FEATURE_NAME.toUpperCase()}</Text>
+          </View>
+          <Text style={styles.permissionTitle}>Assista a um anúncio para liberar</Text>
+          <Text style={styles.permissionText}>
+            O {PREMIUM_FEATURE_NAME} é a recompensa desta visita: assista a um anúncio curto para abrir a câmera e
+            adicionar cartas ao inventário.
+          </Text>
+          {adMessage ? <Text style={styles.gateError}>{adMessage}</Text> : null}
+          <TouchableOpacity
+            style={[styles.permissionButton, adLoading && styles.disabled]}
+            onPress={() => void handleWatchRewardedAd()}
+            disabled={adLoading}
+            accessibilityRole="button"
+            accessibilityLabel="Assistir anúncio e liberar a câmera"
+          >
+            {adLoading ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <Text style={styles.primaryButtonText}>Assistir anúncio</Text>
+            )}
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.gateBack}
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+            accessibilityRole="button"
+            accessibilityLabel="Voltar sem assistir"
+          >
+            <Text style={styles.gateBackText}>Agora não</Text>
+          </TouchableOpacity>
+        </View>
       ) : videoMode && !scannerUsable ? (
         <View style={styles.unavailable}>
           <Text style={styles.unavailableTitle}>Leitor nativo indisponível</Text>
@@ -1407,6 +1471,9 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     marginTop: 4,
   },
+  gateError: { color: '#ffd6d6', fontSize: 13, fontWeight: '600', textAlign: 'center', lineHeight: 19 },
+  gateBack: { paddingHorizontal: 16, paddingVertical: 10 },
+  gateBackText: { color: '#dee2e6', fontSize: 14, fontWeight: '700', textDecorationLine: 'underline' },
   unavailable: { flex: 1, padding: 24, alignItems: 'center', justifyContent: 'center', gap: 8 },
   unavailableTitle: { fontSize: 17, fontWeight: 'bold', color: '#fff' },
   unavailableText: { textAlign: 'center', color: '#dee2e6', lineHeight: 21 },

@@ -31,6 +31,14 @@
           "cameraPermission": "Permitir acesso à câmera para o Escaneamento Premium adicionar cartas ao seu inventário Pokémon",
           "barcodeScannerEnabled": false
         }
+      ],
+      [
+        "react-native-google-mobile-ads",
+        {
+          "androidAppId": "ca-app-pub-3521243423260519~6166417978",
+          "iosAppId": "ca-app-pub-3521243423260519~4789757122",
+          "userTrackingUsageDescription": "Usamos este identificador para exibir anúncios mais relevantes. Você pode recusar e continuar usando o app."
+        }
       ]
     ],
     "extra": {

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { MaterialIcons } from '@expo/vector-icons';
 import { Share, Image, Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -7,6 +8,7 @@ import { MYP_CARDS_URL } from '@/lib/prices';
 import { useTheme } from '@/lib/theme';
 import { formatBRL } from '@/lib/format';
 import { APP_NAME, PREMIUM_FEATURE_NAME } from '@/lib/brand';
+import ExportInventoryModal from '@/components/ExportInventoryModal';
 
 type Props = {
   title: string;
@@ -39,6 +41,7 @@ export default function CollectionPanel({
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
+  const [exportVisible, setExportVisible] = useState(false);
 
   const totalValue = cards.reduce((sum, c) => sum + cardValue(c), 0);
 
@@ -93,6 +96,14 @@ export default function CollectionPanel({
             </Text>
           ) : null}
         </View>
+        <TouchableOpacity
+          style={styles.iconButton}
+          onPress={() => setExportVisible(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Exportar inventário"
+        >
+          <MaterialIcons name="file-download" size={22} color={colors.text} />
+        </TouchableOpacity>
         <TouchableOpacity
           style={styles.iconButton}
           onPress={() => router.push('/search')}
@@ -221,6 +232,13 @@ export default function CollectionPanel({
         <MaterialIcons name="share" size={20} color={colors.text} />
         <Text style={[styles.shareText, { color: colors.text }]}>Compartilhar</Text>
       </TouchableOpacity>
+
+      <ExportInventoryModal
+        visible={exportVisible}
+        collectionName={title}
+        cards={cards}
+        onClose={() => setExportVisible(false)}
+      />
     </View>
   );
 }

@@ -16,9 +16,9 @@
                   <BuildableReference
                      BuildableIdentifier = "primary"
                      BlueprintIdentifier = "13B07F861A680F5B00A75B9A"
-                     BuildableName = "Cardistry.app"
-                     BlueprintName = "Cardistry"
-                     ReferencedContainer = "container:Cardistry.xcodeproj">
+                     BuildableName = "SeuInventariodeCartasPokemon.app"
+                     BlueprintName = "SeuInventariodeCartasPokemon"
+                     ReferencedContainer = "container:SeuInventariodeCartasPokemon.xcodeproj">
                   </BuildableReference>
                </EnvironmentBuildable>
             </ActionContent>
@@ -34,9 +34,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "13B07F861A680F5B00A75B9A"
-               BuildableName = "Cardistry.app"
-               BlueprintName = "Cardistry"
-               ReferencedContainer = "container:Cardistry.xcodeproj">
+               BuildableName = "SeuInventariodeCartasPokemon.app"
+               BlueprintName = "SeuInventariodeCartasPokemon"
+               ReferencedContainer = "container:SeuInventariodeCartasPokemon.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -52,9 +52,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "00E356ED1AD99517003FC87E"
-               BuildableName = "CardistryTests.xctest"
-               BlueprintName = "CardistryTests"
-               ReferencedContainer = "container:Cardistry.xcodeproj">
+               BuildableName = "SeuInventariodeCartasPokemonTests.xctest"
+               BlueprintName = "SeuInventariodeCartasPokemonTests"
+               ReferencedContainer = "container:SeuInventariodeCartasPokemon.xcodeproj">
             </BuildableReference>
          </TestableReference>
       </Testables>
@@ -74,9 +74,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "13B07F861A680F5B00A75B9A"
-            BuildableName = "Cardistry.app"
-            BlueprintName = "Cardistry"
-            ReferencedContainer = "container:Cardistry.xcodeproj">
+            BuildableName = "SeuInventariodeCartasPokemon.app"
+            BlueprintName = "SeuInventariodeCartasPokemon"
+            ReferencedContainer = "container:SeuInventariodeCartasPokemon.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
@@ -91,9 +91,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "13B07F861A680F5B00A75B9A"
-            BuildableName = "Cardistry.app"
-            BlueprintName = "Cardistry"
-            ReferencedContainer = "container:Cardistry.xcodeproj">
+            BuildableName = "SeuInventariodeCartasPokemon.app"
+            BlueprintName = "SeuInventariodeCartasPokemon"
+            ReferencedContainer = "container:SeuInventariodeCartasPokemon.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

@@ -22,14 +22,14 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		13B07F961A680F5B00A75B9A /* Cardistry.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Cardistry.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		13B07FB51A68108700A75B9A /* Images.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Images.xcassets; path = Cardistry/Images.xcassets; sourceTree = "<group>"; };
-		13B07FB61A68108700A75B9A /* Info.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = Info.plist; path = Cardistry/Info.plist; sourceTree = "<group>"; };
-		AA286B85B6C04FC6940260E9 /* SplashScreen.storyboard */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = file.storyboard; name = SplashScreen.storyboard; path = Cardistry/SplashScreen.storyboard; sourceTree = "<group>"; };
+		13B07F961A680F5B00A75B9A /* SeuInventariodeCartasPokemon.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SeuInventariodeCartasPokemon.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		13B07FB51A68108700A75B9A /* Images.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Images.xcassets; path = SeuInventariodeCartasPokemon/Images.xcassets; sourceTree = "<group>"; };
+		13B07FB61A68108700A75B9A /* Info.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = Info.plist; path = SeuInventariodeCartasPokemon/Info.plist; sourceTree = "<group>"; };
+		AA286B85B6C04FC6940260E9 /* SplashScreen.storyboard */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = file.storyboard; name = SplashScreen.storyboard; path = SeuInventariodeCartasPokemon/SplashScreen.storyboard; sourceTree = "<group>"; };
 		BB2F792C24A3F905000567C9 /* Expo.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; path = Expo.plist; sourceTree = "<group>"; };
-		F11748412D0307B40044C1D9 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppDelegate.swift; path = Cardistry/AppDelegate.swift; sourceTree = "<group>"; };
-		F11748432D0307B40044C1D9 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SceneDelegate.swift; path = Cardistry/SceneDelegate.swift; sourceTree = "<group>"; };
-		F11748442D0722820044C1D9 /* Cardistry-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = "Cardistry-Bridging-Header.h"; path = "Cardistry/Cardistry-Bridging-Header.h"; sourceTree = "<group>"; };
+		F11748412D0307B40044C1D9 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppDelegate.swift; path = SeuInventariodeCartasPokemon/AppDelegate.swift; sourceTree = "<group>"; };
+		F11748432D0307B40044C1D9 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SceneDelegate.swift; path = SeuInventariodeCartasPokemon/SceneDelegate.swift; sourceTree = "<group>"; };
+		F11748442D0722820044C1D9 /* SeuInventariodeCartasPokemon-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = "SeuInventariodeCartasPokemon-Bridging-Header.h"; path = "SeuInventariodeCartasPokemon/SeuInventariodeCartasPokemon-Bridging-Header.h"; sourceTree = "<group>"; };
 		074F3370C5D61C114F081477 /* ReactNativeSPM.xcconfig */ = {
 			isa = PBXFileReference;
 			lastKnownFileType = text.xcconfig;
@@ -63,18 +63,18 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		13B07FAE1A68108700A75B9A /* Cardistry */ = {
+		13B07FAE1A68108700A75B9A /* SeuInventariodeCartasPokemon */ = {
 			isa = PBXGroup;
 			children = (
 				F11748412D0307B40044C1D9 /* AppDelegate.swift */,
 				F11748432D0307B40044C1D9 /* SceneDelegate.swift */,
-				F11748442D0722820044C1D9 /* Cardistry-Bridging-Header.h */,
+				F11748442D0722820044C1D9 /* SeuInventariodeCartasPokemon-Bridging-Header.h */,
 				BB2F792B24A3F905000567C9 /* Supporting */,
 				13B07FB51A68108700A75B9A /* Images.xcassets */,
 				13B07FB61A68108700A75B9A /* Info.plist */,
 				AA286B85B6C04FC6940260E9 /* SplashScreen.storyboard */,
 			);
-			name = Cardistry;
+			name = SeuInventariodeCartasPokemon;
 			sourceTree = "<group>";
 		};
 		2D16E6871FA4F8E400B85C8A /* Frameworks */ = {
@@ -94,7 +94,7 @@
 		83CBB9F61A601CBA00E9B192 = {
 			isa = PBXGroup;
 			children = (
-				13B07FAE1A68108700A75B9A /* Cardistry */,
+				13B07FAE1A68108700A75B9A /* SeuInventariodeCartasPokemon */,
 				832341AE1AAA6A7D00B99B32 /* Libraries */,
 				83CBBA001A601CBA00E9B192 /* Products */,
 				2D16E6871FA4F8E400B85C8A /* Frameworks */,
@@ -109,7 +109,7 @@
 		83CBBA001A601CBA00E9B192 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				13B07F961A680F5B00A75B9A /* Cardistry.app */,
+				13B07F961A680F5B00A75B9A /* SeuInventariodeCartasPokemon.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -120,7 +120,7 @@
 				BB2F792C24A3F905000567C9 /* Expo.plist */,
 			);
 			name = Supporting;
-			path = Cardistry/Supporting;
+			path = SeuInventariodeCartasPokemon/Supporting;
 			sourceTree = "<group>";
 		};
 		BC1DE5A479661702E8F409AE /* SPM Generated Sources */ = {
@@ -134,7 +134,7 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		13B07F861A680F5B00A75B9A /* Cardistry */ = {
+		13B07F861A680F5B00A75B9A /* SeuInventariodeCartasPokemon */ = {
 			packageProductDependencies = (
 				512EBECF5434FD7A6AF7C967 /* ReactHeaders */,
 				920F69A9DF98D37C8308D020 /* ReactNativeHeaders */,
@@ -144,7 +144,7 @@
 				F3857EDDA38AFC0011322D6D /* ReactAppDependencyProvider */,
 			);
 			isa = PBXNativeTarget;
-			buildConfigurationList = 13B07F931A680F5B00A75B9A /* Build configuration list for PBXNativeTarget "Cardistry" */;
+			buildConfigurationList = 13B07F931A680F5B00A75B9A /* Build configuration list for PBXNativeTarget "SeuInventariodeCartasPokemon" */;
 			buildPhases = (
 				658A88AFBFD620F8BC6F91BA /* Sync SPM Autolinking */,
 				17125DCDC8949A362F78988B /* Build ExpoModulesJSI */,
@@ -161,9 +161,9 @@
 			);
 			dependencies = (
 			);
-			name = Cardistry;
-			productName = Cardistry;
-			productReference = 13B07F961A680F5B00A75B9A /* Cardistry.app */;
+			name = SeuInventariodeCartasPokemon;
+			productName = SeuInventariodeCartasPokemon;
+			productReference = 13B07F961A680F5B00A75B9A /* SeuInventariodeCartasPokemon.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -184,7 +184,7 @@
 					};
 				};
 			};
-			buildConfigurationList = 83CBB9FA1A601CBA00E9B192 /* Build configuration list for PBXProject "Cardistry" */;
+			buildConfigurationList = 83CBB9FA1A601CBA00E9B192 /* Build configuration list for PBXProject "SeuInventariodeCartasPokemon" */;
 			compatibilityVersion = "Xcode 3.2";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
@@ -197,7 +197,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				13B07F861A680F5B00A75B9A /* Cardistry */,
+				13B07F861A680F5B00A75B9A /* SeuInventariodeCartasPokemon */,
 			);
 		};
 /* End PBXProject section */
@@ -248,7 +248,7 @@
 			outputFileListPaths = (
 			);
 			outputPaths = (
-				"$(DERIVED_FILE_DIR)/Pods-Cardistry-checkManifestLockResult.txt",
+				"$(DERIVED_FILE_DIR)/Pods-SeuInventariodeCartasPokemon-checkManifestLockResult.txt",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
@@ -261,7 +261,7 @@
 			files = (
 			);
 			inputPaths = (
-				"${PODS_ROOT}/Target Support Files/Pods-Cardistry/Pods-Cardistry-resources.sh",
+				"${PODS_ROOT}/Target Support Files/Pods-SeuInventariodeCartasPokemon/Pods-SeuInventariodeCartasPokemon-resources.sh",
 				"${PODS_CONFIGURATION_BUILD_DIR}/EXConstants/EXConstants.bundle",
 				"${PODS_CONFIGURATION_BUILD_DIR}/EXUpdates/EXUpdates.bundle",
 				"${PODS_CONFIGURATION_BUILD_DIR}/React-Core/RCTI18nStrings.bundle",
@@ -274,7 +274,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-Cardistry/Pods-Cardistry-resources.sh\"\n";
+			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-SeuInventariodeCartasPokemon/Pods-SeuInventariodeCartasPokemon-resources.sh\"\n";
 			showEnvVarsInLog = 0;
 		};
 		658A88AFBFD620F8BC6F91BA /* Sync SPM Autolinking */ = {
@@ -394,7 +394,11 @@
 				CLANG_ENABLE_MODULES = YES;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_BITCODE = NO;
-				INFOPLIST_FILE = Cardistry/Info.plist;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"FB_SONARKIT_ENABLED=1",
+				);
+				INFOPLIST_FILE = SeuInventariodeCartasPokemon/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -408,13 +412,13 @@
 					"-lc++",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.cardistry.app";
-				PRODUCT_NAME = "Cardistry";
-				SWIFT_OBJC_BRIDGING_HEADER = "Cardistry/Cardistry-Bridging-Header.h";
+				PRODUCT_NAME = "SeuInventariodeCartasPokemon";
+				SWIFT_OBJC_BRIDGING_HEADER = "SeuInventariodeCartasPokemon/SeuInventariodeCartasPokemon-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
 				VERSIONING_SYSTEM = "apple-generic";
 				TARGETED_DEVICE_FAMILY = "1,2";
-				CODE_SIGN_ENTITLEMENTS = Cardistry/Cardistry.entitlements;
+				CODE_SIGN_ENTITLEMENTS = SeuInventariodeCartasPokemon/SeuInventariodeCartasPokemon.entitlements;
 			};
 			name = Debug;
 		};
@@ -425,7 +429,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CURRENT_PROJECT_VERSION = 1;
-				INFOPLIST_FILE = Cardistry/Info.plist;
+				INFOPLIST_FILE = SeuInventariodeCartasPokemon/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -439,12 +443,12 @@
 					"-lc++",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.cardistry.app";
-				PRODUCT_NAME = "Cardistry";
-				SWIFT_OBJC_BRIDGING_HEADER = "Cardistry/Cardistry-Bridging-Header.h";
+				PRODUCT_NAME = "SeuInventariodeCartasPokemon";
+				SWIFT_OBJC_BRIDGING_HEADER = "SeuInventariodeCartasPokemon/SeuInventariodeCartasPokemon-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 				VERSIONING_SYSTEM = "apple-generic";
 				TARGETED_DEVICE_FAMILY = "1,2";
-				CODE_SIGN_ENTITLEMENTS = Cardistry/Cardistry.entitlements;
+				CODE_SIGN_ENTITLEMENTS = SeuInventariodeCartasPokemon/SeuInventariodeCartasPokemon.entitlements;
 			};
 			name = Release;
 		};
@@ -562,7 +566,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		13B07F931A680F5B00A75B9A /* Build configuration list for PBXNativeTarget "Cardistry" */ = {
+		13B07F931A680F5B00A75B9A /* Build configuration list for PBXNativeTarget "SeuInventariodeCartasPokemon" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				13B07F941A680F5B00A75B9A /* Debug */,
@@ -571,7 +575,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		83CBB9FA1A601CBA00E9B192 /* Build configuration list for PBXProject "Cardistry" */ = {
+		83CBB9FA1A601CBA00E9B192 /* Build configuration list for PBXProject "SeuInventariodeCartasPokemon" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				83CBBA201A601CBA00E9B192 /* Debug */,

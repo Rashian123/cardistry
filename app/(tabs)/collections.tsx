@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
+import { MaterialIcons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   createCollection,
@@ -19,9 +20,11 @@ import {
   getSetting,
   renameCollection,
   setSetting,
+  type Card,
   type Collection,
 } from '@/lib/db';
 import { useTheme } from '@/lib/theme';
+import ExportInventoryModal from '@/components/ExportInventoryModal';
 
 export default function CollectionsScreen() {
   const router = useRouter();
@@ -35,6 +38,7 @@ export default function CollectionsScreen() {
   const [name, setName] = useState('');
   const [isDefault, setIsDefault] = useState(false);
   const [defaultId, setDefaultId] = useState<string | null>(null);
+  const [exportTarget, setExportTarget] = useState<{ name: string; cards: Card[] } | null>(null);
 
   const reload = useCallback(async () => {
     const cols = await getCollections();
@@ -52,6 +56,11 @@ export default function CollectionsScreen() {
   }, []);
 
   useFocusEffect(useCallback(() => { reload().catch(() => {}); }, [reload]));
+
+  const openExport = async (collectionId: string | null, collectionName: string) => {
+    const cards = await getCardsByCollection(collectionId);
+    setExportTarget({ name: collectionName, cards });
+  };
 
   const openCreate = () => {
     setEditing(null);
@@ -119,6 +128,15 @@ export default function CollectionsScreen() {
               <Text style={[styles.itemTitle, { color: colors.text }]}>Sem coleção</Text>
               <Text style={[styles.itemDesc, { color: colors.muted }]}>{uncategorized} cartas</Text>
             </View>
+            <TouchableOpacity
+              style={styles.exportButton}
+              onPress={() => void openExport(null, 'Sem coleção')}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Exportar inventário de Sem coleção"
+            >
+              <MaterialIcons name="file-download" size={18} color={colors.primary} />
+            </TouchableOpacity>
             <Text style={[styles.chevron, { color: colors.muted }]}>›</Text>
           </TouchableOpacity>
         }
@@ -134,6 +152,15 @@ export default function CollectionsScreen() {
               </Text>
               <Text style={[styles.itemDesc, { color: colors.muted }]}>{counts[item.id] ?? 0} cartas</Text>
             </View>
+            <TouchableOpacity
+              style={styles.exportButton}
+              onPress={() => void openExport(item.id, item.name)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel={`Exportar inventário de ${item.name}`}
+            >
+              <MaterialIcons name="file-download" size={18} color={colors.primary} />
+            </TouchableOpacity>
             <TouchableOpacity onPress={() => remove(item)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
               <Text style={[styles.deleteText, { color: colors.destructive }]}>🗑</Text>
             </TouchableOpacity>
@@ -176,6 +203,13 @@ export default function CollectionsScreen() {
           </View>
         </View>
       </Modal>
+
+      <ExportInventoryModal
+        visible={exportTarget !== null}
+        collectionName={exportTarget?.name ?? ''}
+        cards={exportTarget?.cards ?? []}
+        onClose={() => setExportTarget(null)}
+      />
     </View>
   );
 }
@@ -206,6 +240,13 @@ const styles = StyleSheet.create({
   itemDesc: { fontSize: 13, marginTop: 4 },
   chevron: { fontSize: 28, fontWeight: '300' },
   deleteText: { fontSize: 18 },
+  exportButton: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   empty: { textAlign: 'center', marginTop: 40, fontSize: 15, paddingHorizontal: 24 },
   modalOverlay: {
     flex: 1,
