@@ -508,7 +508,7 @@ export default function ScanScreen() {
           setMessage(`Anúncio indisponível agora — ${PREMIUM_FEATURE_NAME} liberado sem anúncio.`);
         }
       } else {
-        setAdMessage('Assista ao anúncio até o fim para liberar o Escaneamento Premium.');
+        setAdMessage(`Assista ao anúncio até o fim para liberar o ${PREMIUM_FEATURE_NAME}.`);
       }
     } catch {
       // Unexpected failure in the ad SDK must not block the user.
@@ -1200,8 +1200,8 @@ export default function ScanScreen() {
               </View>
               <Text style={styles.permissionTitle}>Acesso à câmera</Text>
               <Text style={styles.permissionText}>
-                O {PREMIUM_FEATURE_NAME} é a regalia do seu inventário: usamos a câmera só para ler o nome e o número
-                da carta e adicioná-la em segundos. Você também pode adicionar cartas manualmente pelo menu ☰.
+                O {PREMIUM_FEATURE_NAME} usa a câmera só para ler o nome e o número da carta e adicioná-la em
+                segundos. Você também pode adicionar cartas manualmente pelo menu ☰.
               </Text>
               <TouchableOpacity style={styles.permissionButton} onPress={requestPermission}>
                 <Text style={styles.primaryButtonText}>Permitir câmera</Text>

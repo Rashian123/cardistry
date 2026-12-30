@@ -241,7 +241,7 @@ export default function ManualAddScreen() {
         <Text style={styles.title}>Adicionar ao inventário</Text>
         <Text style={styles.subtitle}>
           Adicione cartas ao seu inventário digitando os dados. Para cartas sem total (ex.: 098/∞), informe também a
-          edição impressa na carta (ex.: MEP). Se preferir, use o Escaneamento Premium na câmera.
+          edição impressa na carta (ex.: MEP). Se preferir, use o Escaneamento na câmera.
         </Text>
 
         <Text style={styles.label}>Nome da carta</Text>

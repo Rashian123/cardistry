@@ -153,7 +153,7 @@ export default function CollectionPanel({
             </View>
             <Text style={[styles.emptyTitle, { color: colors.text }]}>A coleção está vazia</Text>
             <Text style={[styles.emptyHint, { color: colors.muted }]}>
-              {emptyHint ?? 'Adicione uma carta manualmente ou use o Escaneamento Premium para começar seu inventário.'}
+              {emptyHint ?? `Adicione uma carta manualmente ou use o ${PREMIUM_FEATURE_NAME} para começar seu inventário.`}
             </Text>
             <TouchableOpacity
               style={[styles.emptyButton, { backgroundColor: colors.primary }]}

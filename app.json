@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Seu Inventário de Cartas Pokémon",
+    "name": "Cardistry",
     "slug": "cardistry",
     "scheme": "cardistry",
     "version": "0.1.0",
@@ -28,7 +28,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Permitir acesso à câmera para o Escaneamento Premium adicionar cartas ao seu inventário Pokémon",
+          "cameraPermission": "Permitir acesso à câmera para o Escaneamento adicionar cartas ao seu inventário Pokémon",
           "barcodeScannerEnabled": false
         }
       ],
