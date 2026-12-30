@@ -1,25 +1,43 @@
 node_modules/
 .expo/
 dist/
+web-build/
+coverage/
+*.tsbuildinfo
 npm-debug.*
+*.log
+.metro-health-check*
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.keystore
 *.jks
 *.p8
 *.p12
 *.key
 *.mobileprovision
+
+# Native build output / local SDK config
+android/local.properties
+*.aab
+*.apk
+*.ipa
+ios/Pods/
+ios/build/
+ios/DerivedData/
+ios/*.xcworkspace/xcuserdata/
 *.orig.*
-web-build/
+
+# Local databases
 *.db
 *.sqlite
 
-# macOS
-.DS_Store
-
-# Temporary files created by Metro to check the health of the file watcher
-.metro-health-check*
-
 # Local Expo module native build output
 modules/*/android/build/
-
-# Local Expo module SwiftPM scratch output
 modules/*/.build/
+
+# OS files
+.DS_Store
+Thumbs.db
