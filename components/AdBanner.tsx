@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { StyleSheet, View, useWindowDimensions } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getAdsModule, getBannerUnitId } from '@/lib/ads';
 import { useTheme } from '@/lib/theme';
@@ -9,14 +9,15 @@ import { useTheme } from '@/lib/theme';
 export const BANNER_ROTATION_MS = 30_000;
 
 /**
- * Persistent bottom banner shown across the whole app workflow (all screens).
+ * Persistent top banner shown across the whole app workflow (all screens).
  * Rendered outside the navigation Stack in the root layout so it never leaves.
+ * Collapses to zero height while no ad is available (e.g. AdMob no-fill).
  */
 export default function AdBanner() {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
   const [rotation, setRotation] = useState(0);
+  const [failed, setFailed] = useState(false);
   const ads = getAdsModule();
   const unitId = ads ? getBannerUnitId() : '';
 
@@ -26,7 +27,7 @@ export default function AdBanner() {
     return () => clearInterval(timer);
   }, [ads, unitId]);
 
-  if (!ads || !unitId) return null;
+  if (!ads || !unitId || failed) return null;
   const { BannerAd, BannerAdSize } = ads;
 
   return (
@@ -35,8 +36,8 @@ export default function AdBanner() {
         styles.wrap,
         {
           backgroundColor: colors.surface,
-          borderTopColor: colors.border,
-          paddingBottom: insets.bottom,
+          borderBottomColor: colors.border,
+          paddingTop: insets.top,
         },
       ]}
     >
@@ -44,8 +45,9 @@ export default function AdBanner() {
         <BannerAd
           key={`admob-banner-${rotation}`}
           unitId={unitId}
-          size={BannerAdSize.ANCHORED_ADAPTIVE_BANNER}
-          width={width}
+          size={BannerAdSize.BANNER}
+          onAdLoaded={() => setFailed(false)}
+          onAdFailedToLoad={() => setFailed(true)}
           requestOptions={{ requestNonPersonalizedAdsOnly: false }}
         />
       </View>
@@ -55,7 +57,7 @@ export default function AdBanner() {
 
 const styles = StyleSheet.create({
   wrap: {
-    borderTopWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     width: '100%',
   },
   bannerBox: {

@@ -14,6 +14,8 @@ function ThemedStack() {
   return (
     <View style={{ flex: 1, backgroundColor: background }}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
+      {/* Persistent AdMob banner: stays at the top of every screen/workflow of the app. */}
+      <AdBanner />
       <View style={{ flex: 1 }}>
       <Stack
         screenOptions={{
@@ -34,8 +36,6 @@ function ThemedStack() {
         <Stack.Screen name="card/[id]" options={{ title: 'Detalhes da Carta' }} />
       </Stack>
       </View>
-      {/* Persistent AdMob banner: stays visible across every screen/workflow of the app. */}
-      <AdBanner />
     </View>
   );
 }

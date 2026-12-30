@@ -51,19 +51,22 @@ export default function ExportInventoryModal({ visible, collectionName, cards, o
       return;
     }
 
+    let adSkipped = false;
     if (ADS_AVAILABLE) {
       setPhase('ad');
-      const adResult = await showRewardedAd('export');
+      let adResult: Awaited<ReturnType<typeof showRewardedAd>>;
+      try {
+        adResult = await showRewardedAd('export');
+      } catch {
+        adResult = 'error';
+      }
       if (adResult === 'dismissed') {
         setPhase('idle');
         Alert.alert('Anúncio não concluído', 'Assista ao anúncio até o fim para exportar o CSV da coleção.');
         return;
       }
-      if (adResult === 'error') {
-        setPhase('idle');
-        Alert.alert('Anúncio indisponível', 'Não foi possível carregar o anúncio agora. Verifique a conexão e tente novamente.');
-        return;
-      }
+      // 'error'/'unavailable': the ad could not be shown, so the export is released without one.
+      adSkipped = adResult !== 'rewarded';
     }
 
     setPhase('export');
@@ -82,6 +85,7 @@ export default function ExportInventoryModal({ visible, collectionName, cards, o
       Alert.alert(
         'Inventário exportado',
         `Arquivo "${filename}" salvo com ${cards.length} carta(s) como NM.` +
+          (adSkipped ? '\n\nO anúncio não estava disponível agora, então a exportação foi liberada sem ele.' : '') +
           (withoutPrice > 0
             ? `\n\n${withoutPrice} carta(s) sem preço ficaram com a coluna Preço em branco.`
             : '')

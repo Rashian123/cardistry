@@ -500,16 +500,21 @@ export default function ScanScreen() {
     setAdMessage(null);
     try {
       const result = await showRewardedAd('scanner');
-      if (result === 'rewarded' || result === 'unavailable') {
+      if (result === 'rewarded' || result === 'unavailable' || result === 'error') {
         setScanUnlocked(true);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      } else if (result === 'dismissed') {
-        setAdMessage('Assista ao anúncio até o fim para liberar o Escaneamento Premium.');
+        // If the ad itself could not be shown, release the reward anyway (no ad inventory yet).
+        if (result === 'error') {
+          setMessage(`Anúncio indisponível agora — ${PREMIUM_FEATURE_NAME} liberado sem anúncio.`);
+        }
       } else {
-        setAdMessage('Não foi possível carregar o anúncio agora. Verifique a conexão e tente novamente.');
+        setAdMessage('Assista ao anúncio até o fim para liberar o Escaneamento Premium.');
       }
     } catch {
-      setAdMessage('Não foi possível carregar o anúncio agora. Tente novamente.');
+      // Unexpected failure in the ad SDK must not block the user.
+      setScanUnlocked(true);
+      setMessage(`Anúncio indisponível agora — ${PREMIUM_FEATURE_NAME} liberado sem anúncio.`);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } finally {
       setAdLoading(false);
     }
