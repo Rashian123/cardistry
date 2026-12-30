@@ -22,6 +22,7 @@ O **Escaneamento Premium** é a regalia do app: leitura pela câmera com OCR e m
 - **npm** (o `package-lock.json` é versionado; use `npm ci`).
 - Para **rodar no aparelho**: um dev build/APK (o Expo Go **não** suporta o módulo nativo de câmera/OCR).
 - Para **build Android local** (opcional): JDK 21, Android SDK (platform 37, build-tools 37.0.0, NDK 27.1.12297006, cmake 3.22.1) e `ANDROID_HOME` definido ou `android/local.properties` com `sdk.dir=...`.
+- Para **build iOS** (opcional): macOS com Xcode e CocoaPods (`ios/` é o projeto nativo gerado).
 
 Não há banco de dados nem serviço local para subir: o SQLite é criado/migrado dentro do app na primeira execução.
 
@@ -101,3 +102,9 @@ android/ ios/           projetos nativos gerados (mantidos para builds locais)
 - **`MYP Cards bloqueou a requisição` / 429** — limite de taxa/Cloudflare. Sem token o app espaça as chamadas (~6/min); com token pessoal (~1,1 s por chamada) o refresh fica bem mais rápido.
 - **Build Android falha por SDK/NDK** — instale os pacotes listados em Pré-requisitos e aponte `ANDROID_HOME` ou `android/local.properties`.
 - **`debug.keystore` ausente** — rode `./setup.sh` (ou `setup.ps1`) ou gere com `keytool` (apenas para builds locais; para distribuir, use sua própria keystore/EAS).
+
+## Licença e contribuições
+
+Este projeto é de código aberto sob a **Creative Commons Attribution 4.0 International (CC BY 4.0)** — veja [`LICENSE`](LICENSE). Você pode usar, adaptar, redistribuir e criar obras derivadas, inclusive comercialmente, desde que dê a atribuição adequada ao projeto e a `russian`, com link para a licença e indicação de alterações.
+
+Contribuições são bem-vindas! Leia [`CONTRIBUTING.md`](CONTRIBUTING.md) antes de abrir uma issue ou Pull Request.
