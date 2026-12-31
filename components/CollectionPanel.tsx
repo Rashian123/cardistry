@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { MaterialIcons } from '@expo/vector-icons';
-import { Share, Image, Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Share, Image, Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { setCardFavorite, type Card } from '@/lib/db';
@@ -42,8 +42,19 @@ export default function CollectionPanel({
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
   const [exportVisible, setExportVisible] = useState(false);
+  const [priceSort, setPriceSort] = useState<'none' | 'desc' | 'asc'>('none');
 
   const totalValue = cards.reduce((sum, c) => sum + cardValue(c), 0);
+  const visibleCards = useMemo(() => {
+    if (priceSort === 'none') return cards;
+    const dir = priceSort === 'desc' ? -1 : 1;
+    return [...cards].sort((a, b) => (cardValue(a) - cardValue(b)) * dir);
+  }, [cards, priceSort]);
+
+  const cyclePriceSort = () => {
+    setPriceSort((prev) => (prev === 'none' ? 'desc' : prev === 'desc' ? 'asc' : 'none'));
+  };
+  const priceSortLabel = priceSort === 'desc' ? 'Preço ↓' : priceSort === 'asc' ? 'Preço ↑' : 'Preço';
 
   const toggleFavorite = async (card: Card) => {
     await setCardFavorite(card.id, !card.favorite);
@@ -122,13 +133,32 @@ export default function CollectionPanel({
         </TouchableOpacity>
       </View>
 
-      <View style={styles.body}>
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={[styles.body, { paddingBottom: Math.max(insets.bottom, 12) + 88 }]}
+        keyboardShouldPersistTaps="handled"
+      >
         <View style={styles.liveRow}>
           <Text style={[styles.liveTitle, { color: colors.text }]}>Preços</Text>
           <View style={styles.liveBadge}>
             <View style={styles.liveDot} />
             <Text style={styles.liveBadgeText}>AO VIVO</Text>
           </View>
+          <TouchableOpacity
+            style={[
+              styles.sortButton,
+              priceSort !== 'none' && { backgroundColor: colors.primarySoft, borderColor: colors.primary },
+              { borderColor: priceSort !== 'none' ? colors.primary : colors.border },
+            ]}
+            onPress={cyclePriceSort}
+            accessibilityRole="button"
+            accessibilityLabel="Organizar cartas por preço"
+          >
+            <MaterialIcons name="swap-vert" size={16} color={priceSort !== 'none' ? colors.primary : colors.text} />
+            <Text style={[styles.sortButtonText, { color: priceSort !== 'none' ? colors.primary : colors.text }]}>
+              {priceSortLabel}
+            </Text>
+          </TouchableOpacity>
         </View>
 
         <View style={[styles.marketCard, { backgroundColor: colors.surface }]}>
@@ -174,7 +204,7 @@ export default function CollectionPanel({
           </View>
         ) : (
           <View style={styles.list}>
-            {cards.map((card) => (
+            {visibleCards.map((card) => (
               <TouchableOpacity
                 key={card.id}
                 style={[styles.row, { borderBottomColor: colors.border }]}
@@ -221,7 +251,7 @@ export default function CollectionPanel({
             MYP Cards
           </Text>
         </Text>
-      </View>
+      </ScrollView>
 
       <TouchableOpacity
         style={[styles.shareButton, { backgroundColor: colors.card, borderColor: colors.border, marginBottom: Math.max(insets.bottom, 12) + 10 }]}
@@ -258,7 +288,7 @@ const styles = StyleSheet.create({
   topBarTitle: { flex: 1, paddingHorizontal: 4 },
   topBarText: { fontSize: 20, fontWeight: '800' },
   topBarSubtitle: { fontSize: 12, marginTop: 1 },
-  body: { flex: 1, paddingHorizontal: 16 },
+  body: { paddingHorizontal: 16, flexGrow: 1 },
   liveRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 16 },
   liveTitle: { fontSize: 22, fontWeight: '800' },
   liveBadge: {
@@ -272,6 +302,17 @@ const styles = StyleSheet.create({
   },
   liveDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#fff' },
   liveBadgeText: { color: '#fff', fontSize: 11, fontWeight: '800', letterSpacing: 0.6 },
+  sortButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: 1,
+    borderRadius: 16,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    marginLeft: 'auto',
+  },
+  sortButtonText: { fontSize: 12, fontWeight: '700' },
   marketCard: { borderRadius: 16, padding: 16, marginTop: 12 },
   marketLabel: { fontSize: 14 },
   marketValueRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 8 },

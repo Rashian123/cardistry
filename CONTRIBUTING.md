@@ -1,4 +1,4 @@
-# Contribuindo com o Seu Inventário de Cartas Pokémon
+# Contribuindo com o Cardistry
 
 Contribuições são bem-vindas! Este projeto é mantido por fãs e licenciado sob **CC BY 4.0** (veja `LICENSE`). Ao enviar uma contribuição, você concorda que ela é publicada sob a mesma licença e que a atribuição ao projeto e a `russian` seja mantida.
 
@@ -30,7 +30,7 @@ npx expo export --platform android
 
 - Se mudar o parser de OCR, `card-number`, `scan-engine`, TCGdex, gabarito ou exportação, adicione/atualize as fixtures em `scripts/*.test.js` — `npm test` compila os `.ts` e roda tudo.
 - Se mudar lógica nativa (Kotlin/Swift), descreva no PR como foi testado em aparelho real ou emulador; o CI só cobre TypeScript, testes Node e bundling JS.
-- Se mudar telas/copy, siga o posicionamento do produto: o inventário é o centro do app; a câmera é o **Escaneamento Premium** (regalia incluída). Evite chamar o produto de "app de scanner". Não altere os identificadores técnicos (`cardistry`, `com.cardistry.app`, `cardistry.db`) sem necessidade.
+- Se mudar telas/copy, siga o posicionamento do produto: o inventário é o centro do app; a câmera é o **Escaneamento** (regalia incluída). Evite chamar o produto de "app de scanner". Não altere os identificadores técnicos (`cardistry`, `com.cardistry.app`, `cardistry.db`) sem necessidade.
 - Preserve a atribuição obrigatória **"Preços por MYP Cards"** com link para https://mypcards.com em toda tela que exiba dados do MYP.
 
 ## Estilo e escopo

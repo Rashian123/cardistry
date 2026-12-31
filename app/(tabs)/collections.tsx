@@ -161,8 +161,14 @@ export default function CollectionsScreen() {
             >
               <MaterialIcons name="file-download" size={18} color={colors.primary} />
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => remove(item)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-              <Text style={[styles.deleteText, { color: colors.destructive }]}>🗑</Text>
+            <TouchableOpacity
+              style={styles.exportButton}
+              onPress={() => remove(item)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel={`Excluir coleção ${item.name}`}
+            >
+              <MaterialIcons name="delete" size={20} color={colors.destructive} />
             </TouchableOpacity>
             <Text style={[styles.chevron, { color: colors.muted }]}>›</Text>
           </TouchableOpacity>
@@ -239,7 +245,6 @@ const styles = StyleSheet.create({
   itemTitle: { fontSize: 17, fontWeight: '700' },
   itemDesc: { fontSize: 13, marginTop: 4 },
   chevron: { fontSize: 28, fontWeight: '300' },
-  deleteText: { fontSize: 18 },
   exportButton: {
     width: 34,
     height: 34,

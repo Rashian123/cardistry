@@ -1,10 +1,12 @@
-# Seu Inventário de Cartas Pokémon
+# Cardistry
 
 Aplicativo **offline-first** para organizar sua coleção de cartas Pokémon: coleções/pastas, favoritos, preços em R$, gráficos, estatísticas e histórico. Os preços vêm da API pública do [MYP Cards](https://mypcards.com) e o catálogo/validação usa [TCGdex](https://tcgdex.dev) — **sem backend**, tudo roda no aparelho.
 
-O **Escaneamento Premium** é a regalia do app: leitura pela câmera com OCR e matcher visual on-device (TFLite) para adicionar cartas ao inventário em segundos. O inventário funciona completo sem a câmera (adicionar manualmente, buscar, favoritar, coleções, estatísticas e preços).
+O **Escaneamento** é a regalia do app: leitura pela câmera com OCR e matcher visual on-device (TFLite) para adicionar cartas ao inventário em segundos. O inventário funciona completo sem a câmera (adicionar manualmente, buscar, favoritar, coleções, estatísticas e preços).
 
 > Projeto técnico: `cardistry` (slug/scheme `cardistry`, pacote `com.cardistry.app`, banco local `cardistry.db`).
+
+**In short (EN):** Cardistry is an offline-first Pokémon TCG collection manager built with React Native/Expo, featuring on-device OCR and a TFLite visual card matcher, local SQLite storage, and free price/catalog integrations (MYP Cards + TCGdex) with no backend.
 
 ## Tecnologias
 
@@ -71,7 +73,7 @@ Copie `.env.example` para `.env`. Todas usam o prefixo `EXPO_PUBLIC_`: são embu
 | --- | --- | --- |
 | `EXPO_PUBLIC_MYP_API_TOKEN` | não | Token pessoal da API do MYP Cards (60 req/min em vez de 10 req/min anônimo). Peça em https://mypcards.com/acesso-api/solicitar. Também pode ser salvo no app em **Menu → Token e limites da API**. |
 | `EXPO_PUBLIC_ADMOB_ANDROID_BANNER_ID` / `..._IOS_BANNER_ID` | não | Sobrescreve o ID do banner. Padrões em `lib/ads.ts`. |
-| `EXPO_PUBLIC_ADMOB_ANDROID_SCANNER_REWARDED_ID` / `..._IOS_...` | não | Sobrescreve o ID do premiado do Escaneamento Premium. |
+| `EXPO_PUBLIC_ADMOB_ANDROID_SCANNER_REWARDED_ID` / `..._IOS_...` | não | Sobrescreve o ID do premiado do Escaneamento. |
 | `EXPO_PUBLIC_ADMOB_ANDROID_EXPORT_REWARDED_ID` / `..._IOS_...` | não | Sobrescreve o ID do premiado da exportação da coleção. |
 
 Os IDs de app do AdMob ficam em `app.json` (e nos manifests nativos gerados). Em desenvolvimento, prefira os IDs de teste do AdMob.
