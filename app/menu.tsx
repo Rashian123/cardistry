@@ -154,7 +154,7 @@ export default function MenuScreen() {
         </Text>
       </Text>
       <TouchableOpacity onPress={() => { void handleCreditTap(); }} activeOpacity={0.7}>
-        <Text style={[styles.credit, { color: colors.muted }]}>Feito por Russian Mota (2026)</Text>
+        <Text style={[styles.credit, { color: colors.muted }]}>Feito por Rashian123 (2026)</Text>
       </TouchableOpacity>
     </ScrollView>
   );

@@ -107,6 +107,6 @@ android/ ios/           projetos nativos gerados (mantidos para builds locais)
 
 ## Licença e contribuições
 
-© 2026 russian (Russian Mota). Este projeto é de código aberto sob a **Creative Commons Attribution 4.0 International (CC BY 4.0)** — veja [`LICENSE`](LICENSE). Você pode usar, adaptar, redistribuir e criar obras derivadas, inclusive comercialmente, desde que dê a atribuição adequada ao projeto e a `russian`, com link para a licença e indicação de alterações.
+© 2026 Rashian123. Este projeto é de código aberto sob a **Creative Commons Attribution 4.0 International (CC BY 4.0)** — veja [`LICENSE`](LICENSE). Você pode usar, adaptar, redistribuir e criar obras derivadas, inclusive comercialmente, desde que dê a atribuição adequada ao projeto e a `Rashian123`, com link para a licença e indicação de alterações.
 
 Contribuições são bem-vindas! Leia [`CONTRIBUTING.md`](CONTRIBUTING.md) antes de abrir uma issue ou Pull Request.

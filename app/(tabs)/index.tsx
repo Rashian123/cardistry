@@ -267,7 +267,7 @@ export default function HomeScreen() {
           MYP Cards
         </Text>
       </Text>
-      <Text style={[styles.credit, { color: colors.muted }]}>Feito por Russian Mota (2026)</Text>
+      <Text style={[styles.credit, { color: colors.muted }]}>Feito por Rashian123 (2026)</Text>
     </ScrollView>
   );
 }

@@ -1,6 +1,6 @@
 # Contribuindo com o Cardistry
 
-Contribuições são bem-vindas! Este projeto é mantido por fãs e licenciado sob **CC BY 4.0** (veja `LICENSE`). Ao enviar uma contribuição, você concorda que ela é publicada sob a mesma licença e que a atribuição ao projeto e a `russian` seja mantida.
+Contribuições são bem-vindas! Este projeto é mantido por fãs e licenciado sob **CC BY 4.0** (veja `LICENSE`). Ao enviar uma contribuição, você concorda que ela é publicada sob a mesma licença e que a atribuição ao projeto e a `Rashian123` seja mantida.
 
 ## Antes de abrir uma issue
 
